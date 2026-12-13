@@ -1,0 +1,10 @@
+# Generate with: openssl rand -base64 32
+CREDENTIAL_MASTER_KEY=replace-with-32-byte-base64-key
+# Generate with: openssl rand -hex 32
+ADMIN_SESSION_SECRET=replace-with-long-random-secret
+# Optional when Cloudflare Access protects /admin and /authorize.
+# ACCESS_TEAM_DOMAIN=https://your-team.cloudflareaccess.com
+# ACCESS_AUD=your-access-application-audience
+# ADMIN_EMAILS=admin@example.com
+# Optional password bootstrap for local development or break-glass access.
+# ADMIN_PASSWORD=replace-with-a-long-unique-password

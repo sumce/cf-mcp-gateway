@@ -1,0 +1,37 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Inter", "Geist", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  --color-ink-950: #080c11;
+  --color-ink-900: #0d131a;
+  --color-ink-850: #111923;
+  --color-ink-800: #16202c;
+  --color-line: #243141;
+  --color-mint: #45e0a8;
+  --color-sky: #69b7ff;
+}
+
+:root { color-scheme: dark; background: var(--color-ink-950); }
+* { box-sizing: border-box; }
+body { margin: 0; min-width: 320px; background: radial-gradient(ellipse at 85% -10%, #15352f55, transparent 42%), var(--color-ink-950); color: #e7eef5; }
+button, input, select, textarea { font: inherit; }
+button, a { -webkit-tap-highlight-color: transparent; }
+::selection { background: #45e0a844; }
+.scrollbar-thin::-webkit-scrollbar { width: 6px; height: 6px; }
+.scrollbar-thin::-webkit-scrollbar-thumb { background: #2b3b4d; border-radius: 10px; }
+
+@layer components {
+  .card { @apply rounded-2xl border border-[#202c39] bg-[#101821]/90 shadow-[0_12px_40px_rgba(0,0,0,0.12)]; }
+  .btn { @apply inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold transition disabled:cursor-not-allowed disabled:opacity-50; }
+  .btn-primary { @apply inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold transition disabled:cursor-not-allowed disabled:opacity-50 bg-[#45e0a8] text-[#06251b] hover:bg-[#6cebbb] active:translate-y-px; }
+  .btn-secondary { @apply inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold transition disabled:cursor-not-allowed disabled:opacity-50 border border-[#2b3a4b] bg-[#17212d] text-[#dce6ef] hover:border-[#3b5065] hover:bg-[#1c2836]; }
+  .btn-danger { @apply inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold transition disabled:cursor-not-allowed disabled:opacity-50 border border-rose-500/30 bg-rose-500/10 text-rose-300 hover:bg-rose-500/20; }
+  .btn-ghost { @apply inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold transition disabled:cursor-not-allowed disabled:opacity-50 text-slate-400 hover:bg-white/5 hover:text-white; }
+  .input { @apply w-full rounded-xl border border-[#2a394a] bg-[#0b1118] px-3.5 py-2.5 text-sm text-slate-100 outline-none placeholder:text-slate-600 focus:border-[#45e0a8]/70 focus:ring-2 focus:ring-[#45e0a8]/10; }
+  .label { @apply mb-2 block text-xs font-semibold uppercase tracking-[0.11em] text-slate-400; }
+  .badge { @apply inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold; }
+  .table-head { @apply border-b border-[#202c39] px-5 py-3 text-left text-[11px] font-semibold uppercase tracking-[0.12em] text-slate-500; }
+  .table-cell { @apply border-b border-[#1b2631] px-5 py-4 text-sm; }
+  .icon-button { @apply inline-flex h-9 w-9 items-center justify-center rounded-lg text-slate-400 transition hover:bg-white/5 hover:text-white; }
+}

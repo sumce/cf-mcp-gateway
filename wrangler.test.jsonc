@@ -1,0 +1,32 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "cf-mcp-gateway-vitest",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-20",
+  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "cf-mcp-gateway-test",
+      "database_id": "00000000-0000-0000-0000-000000000001",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "kv_namespaces": [
+    { "binding": "OAUTH_KV", "id": "00000000000000000000000000000001" }
+  ],
+  "vars": {
+    "PUBLIC_BASE_URL": "http://localhost:8787",
+    "ALLOWED_UPSTREAM_HOSTS": "mcp-example.com",
+    "ADMIN_PASSWORD": "local-test-password-123",
+    "CREDENTIAL_MASTER_KEY": "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=",
+    "ADMIN_SESSION_SECRET": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    "ENABLE_DCR": "true",
+    "ENABLE_CIMD": "false",
+    "TEST_MODE": "true",
+    "RATE_LIMIT_PER_MINUTE": "10000",
+    "MCP_RATE_LIMIT_PER_MINUTE": "100000",
+    "MAX_MCP_REQUEST_BYTES": "4194304",
+    "UPSTREAM_IDLE_TIMEOUT_SECONDS": "5"
+  }
+}
