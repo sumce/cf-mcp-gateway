@@ -11,7 +11,7 @@ export interface UpstreamObservation {
 
 export interface MockUpstreamState {
   requests: UpstreamObservation[];
-  mode: "json" | "sse" | "unauthorized" | "rate-limited" | "error" | "redirect" | "disconnect";
+  mode: "json" | "sse" | "paginated" | "no-tools" | "unauthorized" | "rate-limited" | "error" | "redirect" | "disconnect" | "wrong-id" | "sensitive-error";
   sessionId: string | null;
   requireAuth: string | null;
 }
@@ -54,9 +54,28 @@ export async function mockUpstreamFetch(state: MockUpstreamState, input: Request
   if (body?.method === "notifications/initialized") return new Response(null, { status: 202, headers: state.sessionId ? { "Mcp-Session-Id": state.sessionId } : {} });
   const sessionHeaders: Record<string, string> = state.sessionId ? { "Mcp-Session-Id": state.sessionId } : {};
   if (body?.method === "initialize") {
-    return Response.json({ jsonrpc: "2.0", id: body.id, result: { protocolVersion: "2025-11-25", capabilities: { tools: {} }, serverInfo: { name: "mock", version: "1" } } }, { headers: { ...sessionHeaders, "Set-Cookie": "secret=upstream", "WWW-Authenticate": "Bearer upstream" } });
+    const capabilities = state.mode === "no-tools" ? {} : { tools: {} };
+    return Response.json({ jsonrpc: "2.0", id: body.id, result: { protocolVersion: "2025-11-25", capabilities, serverInfo: { name: "mock", version: "1" } } }, { headers: { ...sessionHeaders, "Set-Cookie": "secret=upstream", "WWW-Authenticate": "Bearer upstream" } });
   }
   if (body?.method === "tools/list") {
+    if (state.mode === "wrong-id") {
+      return Response.json({ jsonrpc: "2.0", id: Number(body.id) + 1, result: { tools: [] } }, { headers: sessionHeaders });
+    }
+    if (state.mode === "sensitive-error") {
+      return Response.json({ jsonrpc: "2.0", id: body.id, error: { code: -1, message: "Bearer upstream-token; X-API-Key: secret-value" } }, { headers: sessionHeaders });
+    }
+    if (state.mode === "sse") {
+      const bytes = new TextEncoder().encode(`event: message\ndata: ${JSON.stringify({ jsonrpc: "2.0", id: body.id, result: { tools: [{ name: "ping" }] } })}\n\n`);
+      return new Response(new ReadableStream<Uint8Array>({
+        start(controller) { controller.enqueue(bytes.slice(0, 17)); controller.enqueue(bytes.slice(17)); controller.close(); },
+      }), { headers: { ...sessionHeaders, "Content-Type": "text/event-stream" } });
+    }
+    if (state.mode === "paginated") {
+      return Response.json({
+        jsonrpc: "2.0", id: body.id,
+        result: body.params?.cursor ? { tools: [{ name: "second" }] } : { tools: [{ name: "first" }], nextCursor: "page-2" },
+      }, { headers: sessionHeaders });
+    }
     return Response.json({ jsonrpc: "2.0", id: body.id, result: { tools: [{ name: "ping", description: "test", inputSchema: { type: "object" } }] } }, { headers: sessionHeaders });
   }
   if (body?.method === "tools/call" || state.mode === "sse") {

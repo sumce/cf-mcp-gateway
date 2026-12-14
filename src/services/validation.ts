@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { validateCustomHeaders, validateUpstreamUrl } from "../middleware/ssrf";
+import type { AuthType } from "../types";
 import { HttpError } from "../types";
 
 export const RESERVED_SLUGS = new Set([
@@ -29,21 +30,36 @@ function credentialInput(authType: "none" | "bearer" | "headers", raw: unknown):
   value?: { token?: string; headers?: Record<string, string> };
   provided: boolean;
 } {
-  if (raw === undefined || raw === null || raw === "") return { provided: false };
+  if (raw === undefined) return { provided: false };
+  if (authType === "none") {
+    throw new HttpError(400, "credentials_forbidden", "Credentials cannot be supplied when authentication is disabled");
+  }
   if (typeof raw !== "object" || Array.isArray(raw)) {
     throw new HttpError(400, "invalid_credentials", "credentials must be an object");
   }
   const record = raw as Record<string, unknown>;
   if (authType === "bearer") {
-    if (record.token === undefined || record.token === "") return { provided: false };
+    if (Object.keys(record).some((key) => key !== "token") || typeof record.token !== "string" || record.token.length === 0) {
+      throw new HttpError(400, "invalid_credentials", "Bearer credentials must contain a non-empty token");
+    }
     if (typeof record.token !== "string" || record.token.length > 8192 || /[\r\n\0]/.test(record.token)) {
       throw new HttpError(400, "invalid_credentials", "Bearer token must be a non-empty string without line breaks");
     }
     return { value: { token: record.token }, provided: true };
   }
   if (authType === "headers") {
-    const headers = validateCustomHeaders(record.headers ?? record);
-    if (Object.keys(headers).length === 0) return { provided: false };
+    const hasNestedHeaders = Object.prototype.hasOwnProperty.call(record, "headers");
+    if (hasNestedHeaders && Object.keys(record).some((key) => key !== "headers")) {
+      throw new HttpError(400, "invalid_credentials", "Use either a headers object or direct header fields");
+    }
+    const rawHeaders = hasNestedHeaders ? record.headers : record;
+    if (!rawHeaders || typeof rawHeaders !== "object" || Array.isArray(rawHeaders)) {
+      throw new HttpError(400, "invalid_credentials", "Custom headers must be an object");
+    }
+    const headers = validateCustomHeaders(rawHeaders as Record<string, unknown>);
+    if (Object.keys(headers).length === 0) {
+      throw new HttpError(400, "invalid_credentials", "At least one custom header is required");
+    }
     return { value: { headers }, provided: true };
   }
   return { provided: false };
@@ -69,7 +85,7 @@ export function parseCreateApp(body: Record<string, unknown>, allowedHosts: stri
   };
 }
 
-export function parsePatchApp(body: Record<string, unknown>, allowedHosts: string): {
+export function parsePatchApp(body: Record<string, unknown>, allowedHosts: string, currentAuthType: AuthType): {
   name?: string;
   upstreamUrl?: string;
   authType?: "none" | "bearer" | "headers";
@@ -78,6 +94,15 @@ export function parsePatchApp(body: Record<string, unknown>, allowedHosts: strin
   credentialsProvided: boolean;
   clearCredentials: boolean;
 } {
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    throw new HttpError(400, "invalid_request", "Request body must be a JSON object");
+  }
+  if (body.clearCredentials !== undefined && typeof body.clearCredentials !== "boolean") {
+    throw new HttpError(400, "invalid_request", "clearCredentials must be boolean");
+  }
+  if (body.clearCredentials === true && body.credentials !== undefined) {
+    throw new HttpError(400, "invalid_request", "Provide replacement credentials or clear credentials, not both");
+  }
   const result: ReturnType<typeof parsePatchApp> = {
     credentialsProvided: false,
     clearCredentials: body.clearCredentials === true,
@@ -90,12 +115,9 @@ export function parsePatchApp(body: Record<string, unknown>, allowedHosts: strin
   if (body.authType !== undefined) result.authType = authTypeSchema.parse(body.authType);
   if (body.enabled !== undefined) result.enabled = z.boolean().parse(body.enabled);
   if (body.credentials !== undefined) {
-    const parsed = credentialInput(result.authType ?? "bearer", body.credentials);
+    const parsed = credentialInput(result.authType ?? currentAuthType, body.credentials);
     result.credentialsProvided = parsed.provided;
     result.credentials = parsed.value;
-  }
-  if (body.clearCredentials !== undefined && typeof body.clearCredentials !== "boolean") {
-    throw new HttpError(400, "invalid_request", "clearCredentials must be boolean");
   }
   return result;
 }

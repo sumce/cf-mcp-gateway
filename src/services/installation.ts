@@ -22,24 +22,44 @@ export interface InstallationStatus {
   mode: InstallationMode;
 }
 
+function isMissingTable(error: unknown, table: string): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return new RegExp(`no such table:\\s*(?:main\\.)?["']?${table}["']?\\b`, "i").test(message);
+}
+
+function controlPlaneReadError(): HttpError {
+  return new HttpError(503, "control_plane_unavailable", "The control-plane database is unavailable; retry after D1 recovers");
+}
+
 export async function getAdminConfig(env: Env): Promise<AdminConfigRecord | null> {
+  let config: AdminConfigRecord | null;
   try {
-    return await env.DB.prepare(
+    config = await env.DB.prepare(
       "SELECT id, initialized, username, password_hash, session_version, setup_completed_at, created_at, updated_at FROM admin_config WHERE id = 1",
     ).first<AdminConfigRecord>();
-  } catch {
+  } catch (error) {
     // 0002 is intentionally independent from 0001.  During a rolling upgrade
     // the old environment still has to serve existing ADMIN_PASSWORD users.
-    return null;
+    if (isMissingTable(error, "admin_config")) return null;
+    throw controlPlaneReadError();
   }
+  if (!config) throw controlPlaneReadError();
+  return config;
 }
 
 export async function getSystemSetting(env: Env, key: string): Promise<string | null> {
   try {
     const row = await env.DB.prepare("SELECT value FROM system_settings WHERE key = ?").bind(key).first<{ value: string }>();
     return row?.value ?? null;
-  } catch {
-    return null;
+  } catch (error) {
+    if (isMissingTable(error, "system_settings")) {
+      // A legacy database has neither table, but a migrated installation with
+      // a missing settings table is inconsistent and must not use defaults.
+      const config = await getAdminConfig(env);
+      if (config?.initialized === 1) throw controlPlaneReadError();
+      return null;
+    }
+    throw controlPlaneReadError();
   }
 }
 
@@ -96,6 +116,11 @@ export async function getEffectiveAllowedUpstreamHosts(env: Env): Promise<string
     }
     return "";
   }
+  // Setup commits this setting together with the administrator record. Once
+  // initialized, a missing row is a control-plane inconsistency, not a signal
+  // to fall back to a potentially broader deployment allowlist.
+  const config = await getAdminConfig(env);
+  if (config?.initialized === 1) throw controlPlaneReadError();
   return splitHostList(env.ALLOWED_UPSTREAM_HOSTS).join(",");
 }
 

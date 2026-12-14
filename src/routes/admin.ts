@@ -63,7 +63,8 @@ adminRouter.post("/setup", async (c) => {
   try {
     const identity = await authenticateAdmin(c.req.raw, c.env);
     if (identity.via === "access") accessIdentity = identity;
-  } catch {
+  } catch (error) {
+    if (error instanceof HttpError && error.code === "control_plane_unavailable") throw error;
     // Token or legacy-password ownership can be used when Access is not set up.
   }
   const legacyVerified = !!body.currentPassword && !!c.env.ADMIN_PASSWORD && body.currentPassword.length <= 1024
@@ -86,18 +87,24 @@ adminRouter.post("/setup", async (c) => {
     ["language", body.language || "en"] as const,
     ["theme", body.theme || "system"] as const,
   ];
-  const result = await c.env.DB.prepare(
-    `UPDATE admin_config SET initialized = 1, username = ?, password_hash = ?, setup_completed_at = CURRENT_TIMESTAMP,
-      updated_at = CURRENT_TIMESTAMP WHERE id = 1 AND initialized = 0`,
-  ).bind(body.username, passwordHash).run();
-  if ((result.meta?.changes ?? 0) !== 1) throw new HttpError(409, "already_initialized", "Administrator setup has already been completed");
-  // Claiming the singleton row above is the concurrency guard.  Persist
-  // optional settings only after that claim so a losing request cannot
-  // overwrite the winner's allowlist or presentation settings.
-  await c.env.DB.batch(settings.map(([key, value]) => c.env.DB.prepare(
-    `INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)
-     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP`,
-  ).bind(key, value)));
+  // D1 batch runs atomically. Settings are conditional on this request's
+  // unique password hash winning the singleton claim, so a concurrent loser
+  // cannot commit a partial setup or overwrite the winner's settings.
+  const results = await c.env.DB.batch([
+    c.env.DB.prepare(
+      `UPDATE admin_config SET initialized = 1, username = ?, password_hash = ?, setup_completed_at = CURRENT_TIMESTAMP,
+        updated_at = CURRENT_TIMESTAMP WHERE id = 1 AND initialized = 0`,
+    ).bind(body.username, passwordHash),
+    ...settings.map(([key, value]) => c.env.DB.prepare(
+      `INSERT INTO system_settings (key, value, updated_at)
+       SELECT ?, ?, CURRENT_TIMESTAMP
+       WHERE EXISTS (SELECT 1 FROM admin_config WHERE id = 1 AND initialized = 1 AND password_hash = ?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP`,
+    ).bind(key, value, passwordHash)),
+  ]);
+  if ((results[0]?.meta?.changes ?? 0) !== 1) {
+    throw new HttpError(409, "already_initialized", "Administrator setup has already been completed");
+  }
   const login = accessIdentity
     ? { token: null, identity: accessIdentity }
     : await loginWithPassword(c.req.raw, c.env, body.password);

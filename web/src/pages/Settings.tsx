@@ -37,6 +37,7 @@ export function Settings() {
       document.documentElement.dataset.theme = theme;
       document.documentElement.lang = language;
       document.title = siteName;
+      window.dispatchEvent(new CustomEvent("cfmg:settings-updated", { detail: { siteName, language, theme } }));
       setMessage("Settings saved. The upstream policy is active immediately.");
     } catch (err) { setError(err instanceof Error ? err.message : "Failed to save settings"); }
     finally { setSaving(false); }

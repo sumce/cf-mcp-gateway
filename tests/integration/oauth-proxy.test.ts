@@ -96,6 +96,35 @@ describe("OAuth resource security", () => {
     expect(row.upstream_session_encrypted).not.toContain("upstream-session-1");
   });
 
+  it("does not create a gateway session for a non-initialize response", async () => {
+    const tokens = await authorizeAndExchange(SELF.fetch, { cookie, resource: app.proxyUrl });
+    const response = await mcp(tokens, { jsonrpc: "2.0", id: 7, method: "tools/list", params: {} });
+    expect(response.status).toBe(200);
+    expect(response.headers.get("mcp-session-id")).toBeNull();
+    const rows = await env.DB.prepare("SELECT COUNT(*) AS total FROM mcp_sessions").first<{ total: number }>();
+    expect(rows?.total).toBe(0);
+  });
+
+  it("keeps a session record when upstream DELETE fails, then removes it on success", async () => {
+    const tokens = await authorizeAndExchange(SELF.fetch, { cookie, resource: app.proxyUrl });
+    const initialized = await initialize(tokens);
+    const session = initialized.headers.get("mcp-session-id")!;
+    const request = () => SELF.fetch(`${ORIGIN}/coolify/mcp`, {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${tokens.access_token}`, "Mcp-Session-Id": session },
+    });
+
+    state.mode = "error";
+    expect((await request()).status).toBe(500);
+    let row = await env.DB.prepare("SELECT id FROM mcp_sessions WHERE id = ?").bind(session).first<{ id: string }>();
+    expect(row?.id).toBe(session);
+
+    state.mode = "json";
+    expect((await request()).status).toBe(204);
+    row = await env.DB.prepare("SELECT id FROM mcp_sessions WHERE id = ?").bind(session).first<{ id: string }>();
+    expect(row).toBeNull();
+  });
+
   it("rejects a token issued for another app and blocks cross-client session reuse", async () => {
     const other = await createApp("homeassistant", "Home Assistant");
     const tokens = await authorizeAndExchange(SELF.fetch, { cookie, resource: app.proxyUrl });

@@ -73,6 +73,15 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(path, { ...init, headers, credentials: "same-origin" });
   const contentType = response.headers.get("content-type") || "";
   const data = contentType.includes("application/json") ? await response.json() : null;
+  if (response.status === 202 && data && typeof data === "object" && (data as { revocationComplete?: unknown }).revocationComplete === false) {
+    const pending = (data as { pendingCleanup?: unknown }).pendingCleanup;
+    const count = typeof pending === "number" ? pending : 0;
+    throw new ApiClientError(
+      202,
+      "revocation_cleanup_pending",
+      `Access has been blocked, but cleanup remains for ${count} grant${count === 1 ? "" : "s"}. Retry revocation from Authorizations.`,
+    );
+  }
   if (!response.ok) {
     if (response.status === 401 && !path.includes("/login")) {
       window.dispatchEvent(new CustomEvent("cfmg:unauthorized"));
@@ -91,12 +100,15 @@ export const api = {
   logout: () => request<{ ok: boolean }>("/api/admin/logout", { method: "POST" }),
   changePassword: (body: { currentPassword: string; password: string; confirmPassword: string }) => request<{ ok: boolean }>("/api/admin/password", { method: "POST", body: JSON.stringify(body) }),
   dashboard: () => request<{ stats: { apps: number; enabledApps: number; calls24h: number; errors24h: number; activeGrants: number } }>("/api/dashboard"),
-  apps: () => request<{ apps: AppItem[] }>("/api/apps"),
+  apps: (page = 1, pageSize = 25, query = "", status = "all", sort = "updated") => request<{
+    apps: AppItem[];
+    pagination: { page: number; pageSize: number; total: number };
+  }>(`/api/apps?page=${page}&pageSize=${pageSize}&q=${encodeURIComponent(query)}&status=${encodeURIComponent(status)}&sort=${encodeURIComponent(sort)}`),
   app: (id: string) => request<{ app: AppItem }>(`/api/apps/${id}`),
   createApp: (body: unknown) => request<{ app: AppItem }>("/api/apps", { method: "POST", body: JSON.stringify(body) }),
   updateApp: (id: string, body: unknown) => request<{ app: AppItem }>(`/api/apps/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
   deleteApp: (id: string) => request<{ ok: boolean }>(`/api/apps/${id}`, { method: "DELETE" }),
-  testApp: (id: string) => request<{ result: AppItem["lastTest"] }>(`/api/apps/${id}/test`, { method: "POST" }),
+  testApp: (id: string) => request<{ result: AppItem["lastTest"]; stale: boolean }>(`/api/apps/${id}/test`, { method: "POST" }),
   revokeApp: (id: string) => request<{ ok: boolean; authEpoch: number }>(`/api/apps/${id}/revoke`, { method: "POST" }),
   logs: (page: number, appId?: string) => request<{ logs: LogItem[]; pagination: { page: number; pageSize: number; total: number } }>(`/api/admin/logs?page=${page}&pageSize=25${appId ? `&appId=${encodeURIComponent(appId)}` : ""}`),
   grants: () => request<{ grants: GrantItem[] }>("/api/admin/grants"),

@@ -9,25 +9,39 @@ import { ServerForm } from "./pages/ServerForm";
 import { Authorizations } from "./pages/Authorizations";
 import { Logs } from "./pages/Logs";
 import { Settings } from "./pages/Settings";
-import { api } from "./lib/api";
-import { Spinner } from "./components/ui";
+import { ApiClientError, api } from "./lib/api";
+import { ErrorNotice, Spinner } from "./components/ui";
 
 type Identity = { subject: string; email?: string; via: string };
 
 export function App() {
   const [identity, setIdentity] = useState<Identity | null>(null);
   const [checking, setChecking] = useState(true);
+  const [installationReady, setInstallationReady] = useState<boolean | null>(null);
+  const [checkError, setCheckError] = useState<string | null>(null);
   const [unauthorized, setUnauthorized] = useState(false);
   const location = useLocation();
   const navigate = useNavigate();
 
   const check = useCallback(async () => {
+    setChecking(true);
+    setCheckError(null);
     try {
+      const { status } = await api.status();
+      setInstallationReady(status.initialized);
+      if (!status.initialized) {
+        setIdentity(null);
+        setUnauthorized(false);
+        return;
+      }
       const data = await api.session();
       setIdentity(data.identity);
       setUnauthorized(false);
-    } catch {
+    } catch (error) {
       setIdentity(null);
+      if (!(error instanceof ApiClientError && error.status === 401)) {
+        setCheckError(error instanceof Error ? error.message : "Could not verify the administrator session");
+      }
     } finally { setChecking(false); }
   }, []);
 
@@ -49,6 +63,13 @@ export function App() {
 
   if (checking) return <div className="grid min-h-screen place-items-center"><Spinner size={26} /></div>;
   if (location.pathname === "/setup") return <Setup onSuccess={() => { setUnauthorized(false); void check().then(() => navigate("/")); }} />;
+  if (installationReady === false) return <Navigate to="/setup" replace />;
+  if (checkError && !identity) return <main className="mx-auto grid min-h-screen max-w-lg content-center p-6">
+    <h1 className="text-xl font-semibold">Could not verify the gateway</h1>
+    <p className="mt-2 text-sm text-slate-500">The gateway status could not be read. Check the connection and try again.</p>
+    <div className="mt-5"><ErrorNotice message={checkError} /></div>
+    <button className="btn-secondary w-fit" onClick={() => void check()}>Retry</button>
+  </main>;
   if (!identity || location.pathname === "/login") {
     if (identity && location.pathname === "/login") return <Navigate to="/" replace />;
     return <Login onSuccess={() => { setUnauthorized(false); void check().then(() => navigate("/")); }} />;

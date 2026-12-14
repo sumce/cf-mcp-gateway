@@ -28,9 +28,12 @@ type McpContext = {
 };
 
 interface RpcEnvelope {
+  jsonrpc?: unknown;
   method?: unknown;
   id?: unknown;
   params?: unknown;
+  result?: unknown;
+  error?: unknown;
 }
 
 async function readSingleRpcMessage(body: ArrayBuffer): Promise<RpcEnvelope | null> {
@@ -43,9 +46,69 @@ async function readSingleRpcMessage(body: ArrayBuffer): Promise<RpcEnvelope | nu
       return null;
     }
     if (!isJsonRpcMessage(parsed)) return null;
-    return parsed as RpcEnvelope;
+    const rpc = parsed as RpcEnvelope;
+    if (typeof rpc.method !== "string") return null;
+    if (rpc.id !== undefined && rpc.id !== null && typeof rpc.id !== "string" && typeof rpc.id !== "number") return null;
+    return rpc;
   } catch {
     return null;
+  }
+}
+
+async function responseContainsInitializeResult(response: Response, requestId: string | number): Promise<boolean> {
+  if (response.status !== 200 || !response.body) return false;
+  const contentType = response.headers.get("content-type")?.toLowerCase() || "";
+  if (!contentType.includes("application/json") && !contentType.includes("text/event-stream")) return false;
+  const clone = response.clone();
+  const reader = clone.body!.getReader();
+  const decoder = new TextDecoder();
+  const timer = setTimeout(() => { void reader.cancel().catch(() => undefined); }, 5_000);
+  let buffer = "";
+  let size = 0;
+  const maxBytes = 1_048_576;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) return false;
+      size += value.byteLength;
+      if (size > maxBytes) return false;
+      buffer += decoder.decode(value, { stream: true });
+      if (contentType.includes("application/json")) {
+        try {
+          const message = JSON.parse(buffer) as RpcEnvelope;
+          return message?.jsonrpc === "2.0" && message.id === requestId && message.error === undefined
+            && !!message.result && typeof message.result === "object" && !Array.isArray(message.result);
+        } catch {
+          if (buffer.length > maxBytes) return false;
+        }
+        continue;
+      }
+      buffer = buffer.replace(/\r\n/g, "\n");
+      let boundary = buffer.indexOf("\n\n");
+      while (boundary >= 0) {
+        const block = buffer.slice(0, boundary);
+        buffer = buffer.slice(boundary + 2);
+        const data = block.split("\n").filter((line) => line.startsWith("data:"))
+          .map((line) => line.slice(5).replace(/^ /, "")).join("\n");
+        if (data && data !== "[DONE]") {
+          try {
+            const message = JSON.parse(data) as RpcEnvelope;
+            if (message?.jsonrpc === "2.0" && message.id === requestId) {
+              return message.error === undefined && !!message.result
+                && typeof message.result === "object" && !Array.isArray(message.result);
+            }
+          } catch { /* Ignore non-JSON events and await the matching response. */ }
+        }
+        boundary = buffer.indexOf("\n\n");
+      }
+      if (buffer.length > maxBytes) return false;
+    }
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+    await reader.cancel().catch(() => undefined);
+    reader.releaseLock();
   }
 }
 
@@ -137,7 +200,10 @@ async function proxyMcp(
   const headers = responseHeaders(upstream);
   const upstreamSessionId = upstream.headers.get("mcp-session-id");
   let newGatewaySession: string | undefined;
-  if (upstreamSessionId && !gatewaySession) {
+  const initializeSucceeded = !gatewaySession && request.method === "POST" && rpc?.method === "initialize"
+    && (typeof rpc.id === "string" || typeof rpc.id === "number")
+    && await responseContainsInitializeResult(upstream, rpc.id);
+  if (upstreamSessionId && initializeSucceeded) {
     newGatewaySession = crypto.randomUUID().replace(/-/g, "") + crypto.randomUUID().replace(/-/g, "");
     await storeSession(env, {
       gatewayId: newGatewaySession,
@@ -147,10 +213,11 @@ async function proxyMcp(
       upstreamId: upstreamSessionId,
     });
     headers.set("Mcp-Session-Id", newGatewaySession);
-  } else if (upstreamSessionId && gatewaySession && sessionRowId) {
+  } else if (gatewaySession && sessionRowId && upstream.ok && request.method !== "DELETE") {
     await touchSession(env, sessionRowId);
+    headers.set("Mcp-Session-Id", gatewaySession);
   } else if (gatewaySession && !upstreamSessionId && request.method === "DELETE" && sessionRowId) {
-    await deleteSession(env, gatewaySession, fresh.id);
+    if (upstream.ok) await deleteSession(env, gatewaySession, fresh.id);
   }
 
   // SSE bytes are streamed without buffering; audit contains only method/status/timing.
@@ -160,7 +227,7 @@ async function proxyMcp(
     const tracked = withIdleTimeout(upstream.body, Number(env.UPSTREAM_IDLE_TIMEOUT_SECONDS || 120) * 1000, request.signal);
     return new Response(tracked, { status: upstream.status, statusText: upstream.statusText, headers });
   }
-  if (request.method === "DELETE" && gatewaySession) await deleteSession(env, gatewaySession, fresh.id);
+  if (request.method === "DELETE" && gatewaySession && upstream.ok) await deleteSession(env, gatewaySession, fresh.id);
   await auditMcp(env, fresh.id, auth.subject, request, upstream.status, Date.now() - startedAt, requestId);
   return new Response(upstream.body, { status: upstream.status, statusText: upstream.statusText, headers });
 }

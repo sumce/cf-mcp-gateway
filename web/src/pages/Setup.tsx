@@ -23,12 +23,15 @@ export function Setup({ onSuccess }: { onSuccess: () => void }) {
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     setSaving(true); setError(null);
+    const configuredHosts = allowedUpstreamHosts.split(/[\n,]/).map((host) => host.trim()).filter(Boolean);
     try {
       await api.setup({
         setupToken: setupToken || undefined,
         currentPassword: currentPassword || undefined,
         username, password, confirmPassword,
-        allowedUpstreamHosts: allowedUpstreamHosts.split(/[\n,]/).map((host) => host.trim()).filter(Boolean),
+        // An untouched/blank field means inherit the deployment allowlist.
+        // Explicitly clearing it can be done later from Settings.
+        allowedUpstreamHosts: configuredHosts.length ? configuredHosts : undefined,
       });
       onSuccess();
     } catch (err) {
@@ -57,7 +60,7 @@ export function Setup({ onSuccess }: { onSuccess: () => void }) {
           {legacy ? <div><label className="label" htmlFor="current-password">Existing administrator password</label><input id="current-password" className="input" type="password" autoComplete="current-password" value={currentPassword} onChange={(e) => setCurrentPassword(e.target.value)} required placeholder="Used only to migrate the legacy secret" /></div> : <div><label className="label" htmlFor="setup-token">One-time setup token <span className="normal-case tracking-normal text-slate-600">· optional with Access</span></label><input id="setup-token" className="input font-mono" type="password" autoComplete="off" value={setupToken} onChange={(e) => setSetupToken(e.target.value)} placeholder="SETUP_TOKEN" /><p className="mt-2 text-[11px] leading-5 text-slate-600">This token is checked only by the server and is never stored in the browser, URL or logs.</p></div>}
           <div className="grid gap-5 sm:grid-cols-2">
             <div><label className="label" htmlFor="username">Administrator username</label><input id="username" className="input" value={username} onChange={(e) => setUsername(e.target.value)} autoComplete="username" required /></div>
-            <div><label className="label" htmlFor="hosts">Allowed upstream hosts</label><textarea id="hosts" className="input min-h-11 resize-y font-mono text-xs" value={allowedUpstreamHosts} onChange={(e) => setAllowedUpstreamHosts(e.target.value)} placeholder="mcp.example.com" /></div>
+            <div><label className="label" htmlFor="hosts">Allowed upstream hosts</label><textarea id="hosts" className="input min-h-11 resize-y font-mono text-xs" value={allowedUpstreamHosts} onChange={(e) => setAllowedUpstreamHosts(e.target.value)} placeholder="Use the deployment allowlist" /><p className="mt-2 text-[11px] text-slate-600">Leave blank to use ALLOWED_UPSTREAM_HOSTS from the deployment.</p></div>
           </div>
           <div className="grid gap-5 sm:grid-cols-2">
             <div><label className="label" htmlFor="password">New password</label><div className="relative"><KeyRound size={15} className="absolute left-3.5 top-3.5 text-slate-600" /><input id="password" className="input !pl-10" type="password" autoComplete="new-password" minLength={12} value={password} onChange={(e) => setPassword(e.target.value)} required /></div><p className="mt-2 text-[11px] text-slate-600">At least 12 characters.</p></div>

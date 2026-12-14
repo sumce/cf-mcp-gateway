@@ -1,6 +1,6 @@
 import { Hono } from "hono";
 import type { Context } from "hono";
-import { assertSlugAvailable, getAppById, incrementAuthEpoch, recordAudit, toPublicApp } from "../services/db";
+import { assertSlugAvailable, getAppById, incrementAuthEpoch, recordAudit, searchAppsPage, toPublicApp } from "../services/db";
 import { encryptSecret, loadMasterKeys } from "../services/crypto";
 import { parseCreateApp, parsePatchApp, formatZodError } from "../services/validation";
 import { saveTestResult, testMcpConnection } from "../services/test-connection";
@@ -26,21 +26,48 @@ async function encryptCredentials(env: Env, appId: string, value: unknown): Prom
 }
 
 appsRouter.get("/", async (c) => {
-  const { listApps } = await import("../services/db");
-  const apps = await listApps(c.env);
+  const parseIntQuery = (name: string, fallback: number, minimum: number, maximum: number) => {
+    const raw = c.req.query(name);
+    if (raw === undefined) return fallback;
+    if (!/^\d+$/.test(raw)) throw new HttpError(400, "invalid_pagination", `${name} must be a positive integer`);
+    const value = Number(raw);
+    if (!Number.isSafeInteger(value) || value < minimum || value > maximum) {
+      throw new HttpError(400, "invalid_pagination", `${name} is outside the supported range`);
+    }
+    return value;
+  };
+  const page = parseIntQuery("page", 1, 1, 100_000);
+  const pageSize = parseIntQuery("pageSize", 25, 1, 100);
+  const query = (c.req.query("q") || "").trim().slice(0, 80);
+  const status = c.req.query("status") || "all";
+  const sort = c.req.query("sort") || "updated";
+  if (!["all", "enabled", "disabled", "untested", "success", "error"].includes(status)) {
+    throw new HttpError(400, "invalid_filter", "Unsupported server status filter");
+  }
+  if (!["updated", "created", "name", "status"].includes(sort)) {
+    throw new HttpError(400, "invalid_sort", "Unsupported server sort order");
+  }
+  const result = await searchAppsPage(c.env, { page, pageSize, query, status, sort });
   const base = new URL(c.env.PUBLIC_BASE_URL).origin;
-  return c.json({ apps: apps.map((app) => toPublicApp(app, base)) });
+  return c.json({
+    apps: result.apps.map((app) => toPublicApp(app, base)),
+    pagination: { page, pageSize, total: result.total },
+  });
 });
 
 appsRouter.post("/", async (c) => {
   const requestContext = ctx(c);
   const appId = crypto.randomUUID();
-  let body: Record<string, unknown>;
+  let rawBody: unknown;
   try {
-    body = await c.req.json();
+    rawBody = await c.req.json();
   } catch {
     throw new HttpError(400, "invalid_json", "Request body must be valid JSON");
   }
+  if (!rawBody || typeof rawBody !== "object" || Array.isArray(rawBody)) {
+    throw new HttpError(400, "invalid_request", "Request body must be a JSON object");
+  }
+  const body = rawBody as Record<string, unknown>;
   let input;
   try {
     input = parseCreateApp(body, await getEffectiveAllowedUpstreamHosts(c.env));
@@ -85,15 +112,19 @@ appsRouter.get("/:id", async (c) => {
 appsRouter.patch("/:id", async (c) => {
   const app = await getAppById(c.env, c.req.param("id"));
   if (!app) throw new HttpError(404, "app_not_found", "MCP application not found");
-  let body: Record<string, unknown>;
+  let rawBody: unknown;
   try {
-    body = await c.req.json();
+    rawBody = await c.req.json();
   } catch {
     throw new HttpError(400, "invalid_json", "Request body must be valid JSON");
   }
+  if (!rawBody || typeof rawBody !== "object" || Array.isArray(rawBody)) {
+    throw new HttpError(400, "invalid_request", "Request body must be a JSON object");
+  }
+  const body = rawBody as Record<string, unknown>;
   let input;
   try {
-    input = parsePatchApp(body, await getEffectiveAllowedUpstreamHosts(c.env));
+    input = parsePatchApp(body, await getEffectiveAllowedUpstreamHosts(c.env), app.auth_type);
   } catch (error) {
     if (error instanceof z.ZodError) throw formatZodError(error);
     throw error;
@@ -116,17 +147,30 @@ appsRouter.patch("/:id", async (c) => {
     epoch = true;
   }
   if (authTypeChanged) epoch = true;
-  if (input.upstreamUrl !== undefined && input.upstreamUrl !== app.upstream_url) epoch = true;
+  const upstreamChanged = input.upstreamUrl !== undefined && input.upstreamUrl !== app.upstream_url;
+  if (upstreamChanged) epoch = true;
   if (nextAuthType !== "none" && !encrypted) {
     throw new HttpError(400, "credentials_required", "Provide credentials for this authentication type");
+  }
+  const connectionChanged = upstreamChanged || authTypeChanged || input.credentialsProvided || input.clearCredentials;
+  if (!input.name && input.enabled === undefined && !upstreamChanged && !authTypeChanged && !input.credentialsProvided && !input.clearCredentials) {
+    throw new HttpError(400, "no_changes", "Provide at least one application setting to update");
   }
   const nextEnabled = input.enabled ?? app.enabled === 1;
   if (input.enabled !== undefined && input.enabled !== (app.enabled === 1)) epoch = true;
 
-  await c.env.DB.prepare(
+  const updatedResult = await c.env.DB.prepare(
     `UPDATE apps SET name = ?, upstream_url = ?, auth_type = ?, credentials_encrypted = ?,
-      enabled = ?, auth_epoch = auth_epoch + ?, updated_at = CURRENT_TIMESTAMP
-     WHERE id = ?`,
+      enabled = ?, auth_epoch = auth_epoch + ?,
+      last_test_status = CASE WHEN ? = 1 THEN NULL ELSE last_test_status END,
+      last_test_at = CASE WHEN ? = 1 THEN NULL ELSE last_test_at END,
+      last_test_latency_ms = CASE WHEN ? = 1 THEN NULL ELSE last_test_latency_ms END,
+      last_test_protocol = CASE WHEN ? = 1 THEN NULL ELSE last_test_protocol END,
+      last_test_tool_count = CASE WHEN ? = 1 THEN NULL ELSE last_test_tool_count END,
+      last_test_error = CASE WHEN ? = 1 THEN NULL ELSE last_test_error END,
+      updated_at = CURRENT_TIMESTAMP
+     WHERE id = ? AND deleted_at IS NULL AND name = ? AND slug = ? AND upstream_url = ?
+       AND auth_type = ? AND enabled = ? AND auth_epoch = ? AND credentials_encrypted IS ?`,
   ).bind(
     input.name ?? app.name,
     input.upstreamUrl ?? app.upstream_url,
@@ -134,18 +178,44 @@ appsRouter.patch("/:id", async (c) => {
     encrypted,
     nextEnabled ? 1 : 0,
     epoch ? 1 : 0,
+    connectionChanged ? 1 : 0,
+    connectionChanged ? 1 : 0,
+    connectionChanged ? 1 : 0,
+    connectionChanged ? 1 : 0,
+    connectionChanged ? 1 : 0,
+    connectionChanged ? 1 : 0,
     app.id,
+    app.name,
+    app.slug,
+    app.upstream_url,
+    app.auth_type,
+    app.enabled,
+    app.auth_epoch,
+    app.credentials_encrypted,
   ).run();
+  if ((updatedResult.meta?.changes ?? 0) !== 1) {
+    throw new HttpError(409, "app_changed", "This application changed while you were editing it. Reload and retry");
+  }
+  let pendingCleanup = 0;
   if (epoch) {
     await c.env.DB.prepare("DELETE FROM mcp_sessions WHERE app_id = ?").bind(app.id).run();
-    await revokeAppGrants(c.env, app.id);
+    const revocation = await revokeAppGrants(c.env, app.id);
+    pendingCleanup = revocation.pendingCleanup;
   }
   await recordAudit(c.env, {
-    appId: app.id, actorId: ctx(c).actor?.subject, action: "app.update", status: 200,
+    appId: app.id, actorId: ctx(c).actor?.subject, action: "app.update", status: pendingCleanup > 0 ? 202 : 200,
     durationMs: Date.now() - ctx(c).startedAt, requestId: ctx(c).requestId,
-    metadata: { authEpochChanged: epoch, enabled: nextEnabled },
+    metadata: { authEpochChanged: epoch, enabled: nextEnabled, revocationCleanupPending: pendingCleanup > 0 },
   });
   const updated = await getAppById(c.env, app.id);
+  if (pendingCleanup > 0) {
+    return c.json({
+      app: toPublicApp(updated!, new URL(c.env.PUBLIC_BASE_URL).origin),
+      accessBlocked: true,
+      revocationComplete: false,
+      pendingCleanup,
+    }, 202);
+  }
   return c.json({ app: toPublicApp(updated!, new URL(c.env.PUBLIC_BASE_URL).origin) });
 });
 
@@ -157,12 +227,15 @@ appsRouter.delete("/:id", async (c) => {
     c.env.DB.prepare("INSERT INTO revoked_slugs (slug, app_id) VALUES (?, ?) ON CONFLICT(slug) DO NOTHING").bind(app.slug, app.id),
     c.env.DB.prepare("DELETE FROM mcp_sessions WHERE app_id = ?").bind(app.id),
   ]);
-  await revokeAppGrants(c.env, app.id);
+  const revocation = await revokeAppGrants(c.env, app.id);
   await recordAudit(c.env, {
-    appId: app.id, actorId: ctx(c).actor?.subject, action: "app.delete", status: 200,
-    durationMs: Date.now() - ctx(c).startedAt, requestId: ctx(c).requestId, metadata: { slug: app.slug },
+    appId: app.id, actorId: ctx(c).actor?.subject, action: "app.delete", status: revocation.pendingCleanup > 0 ? 202 : 200,
+    durationMs: Date.now() - ctx(c).startedAt, requestId: ctx(c).requestId,
+    metadata: { slug: app.slug, revocationCleanupPending: revocation.pendingCleanup > 0 },
   });
-  return c.json({ ok: true });
+  return revocation.pendingCleanup > 0
+    ? c.json({ ok: false, accessBlocked: true, revocationComplete: false, pendingCleanup: revocation.pendingCleanup }, 202)
+    : c.json({ ok: true, accessBlocked: true, revocationComplete: true });
 });
 
 appsRouter.post("/:id/test", async (c) => {
@@ -175,40 +248,64 @@ appsRouter.post("/:id/test", async (c) => {
     throw error;
   }
   const result = await testMcpConnection(c.env, app);
-  await saveTestResult(c.env, app.id, result);
+  const saved = await saveTestResult(c.env, app, result);
   await recordAudit(c.env, {
     appId: app.id, actorId: ctx(c).actor?.subject, action: "app.test",
     status: result.status === "success" ? 200 : 502, durationMs: result.latencyMs,
     requestId: ctx(c).requestId,
     metadata: { protocol: result.protocol, toolCount: result.toolCount, result: result.status },
   });
-  return c.json({ result });
+  return c.json({ result, stale: !saved });
 });
 
 appsRouter.post("/:id/revoke", async (c) => {
   const app = await getAppById(c.env, c.req.param("id"));
   if (!app) throw new HttpError(404, "app_not_found", "MCP application not found");
-  await incrementAuthEpoch(c.env, app.id);
-  await revokeAppGrants(c.env, app.id);
+  const authEpoch = await incrementAuthEpoch(c.env, app.id);
+  const revocation = await revokeAppGrants(c.env, app.id);
   await recordAudit(c.env, {
-    appId: app.id, actorId: ctx(c).actor?.subject, action: "app.revoke", status: 200,
+    appId: app.id, actorId: ctx(c).actor?.subject, action: "app.revoke", status: revocation.pendingCleanup > 0 ? 202 : 200,
     durationMs: Date.now() - ctx(c).startedAt, requestId: ctx(c).requestId,
+    metadata: { revocationCleanupPending: revocation.pendingCleanup > 0 },
   });
-  return c.json({ ok: true, authEpoch: app.auth_epoch + 1 });
+  return revocation.pendingCleanup > 0
+    ? c.json({ ok: false, accessBlocked: true, revocationComplete: false, pendingCleanup: revocation.pendingCleanup, authEpoch }, 202)
+    : c.json({ ok: true, accessBlocked: true, revocationComplete: true, authEpoch });
 });
 
-export async function revokeAppGrants(env: Env, appId: string): Promise<number> {
-  const rows = await env.DB.prepare(
-    "SELECT grant_id, subject_id FROM oauth_grants WHERE app_id = ?",
-  ).bind(appId).all<{ grant_id: string; subject_id: string }>();
-  const oauth = (await createAuthorizationServer(env)).getOAuthApi(env);
-  let revoked = 0;
-  for (const row of rows.results) {
-    await oauth.revokeGrant(row.grant_id, row.subject_id).catch(() => undefined);
-    revoked++;
+export async function revokeAppGrants(env: Env, appId: string): Promise<{ attempted: number; providerRevoked: number; pendingCleanup: number }> {
+  let rows: { results: Array<{ grant_id: string; subject_id: string }> };
+  try {
+    rows = await env.DB.prepare(
+      "SELECT grant_id, subject_id FROM oauth_grants WHERE app_id = ?",
+    ).bind(appId).all<{ grant_id: string; subject_id: string }>();
+  } catch {
+    return { attempted: 0, providerRevoked: 0, pendingCleanup: 1 };
   }
-  await env.DB.prepare("DELETE FROM oauth_grants WHERE app_id = ?").bind(appId).run();
-  return revoked;
+  let oauth: ReturnType<(Awaited<ReturnType<typeof createAuthorizationServer>>)["getOAuthApi"]>;
+  try {
+    oauth = (await createAuthorizationServer(env)).getOAuthApi(env);
+  } catch {
+    return { attempted: rows.results.length, providerRevoked: 0, pendingCleanup: Math.max(1, rows.results.length) };
+  }
+  let providerRevoked = 0;
+  let pendingCleanup = 0;
+  for (const row of rows.results) {
+    try {
+      await oauth.revokeGrant(row.grant_id, row.subject_id);
+      providerRevoked++;
+    } catch {
+      pendingCleanup++;
+      continue;
+    }
+    try {
+      await env.DB.prepare("DELETE FROM oauth_grants WHERE grant_id = ? AND subject_id = ?")
+        .bind(row.grant_id, row.subject_id).run();
+    } catch {
+      pendingCleanup++;
+    }
+  }
+  return { attempted: rows.results.length, providerRevoked, pendingCleanup };
 }
 
 function isUniqueConstraint(error: unknown): boolean {

@@ -74,10 +74,12 @@ export function ServerForm() {
     if (!id) return;
     setTesting(true); setError(null); setTestMessage(null);
     try {
-      const { result } = await api.testApp(id);
-      setTestMessage(result?.status === "success"
-        ? `Connected in ${result.latencyMs} ms · ${result.toolCount} tools · protocol ${result.protocol || "unknown"}`
-        : result?.error || "Connection failed");
+      const { result, stale } = await api.testApp(id);
+      setTestMessage(stale
+        ? "The server configuration changed during this test. Run the test again."
+        : result?.status === "success"
+          ? `Connected in ${result.latencyMs} ms · ${result.toolCount === null ? "tools not advertised" : `${result.toolCount} tools`} · protocol ${result.protocol || "unknown"}`
+          : result?.error || "Connection failed");
     } catch (err) { setError(err instanceof Error ? err.message : "Test failed"); }
     finally { setTesting(false); }
   };

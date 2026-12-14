@@ -62,6 +62,27 @@ beforeEach(async () => {
 afterEach(() => vi.restoreAllMocks());
 
 describe("admin security and CRUD", () => {
+  it("commits only one concurrent setup and its matching settings", async () => {
+    const setup = (username: string, siteName: string) => admin("/api/admin/setup", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        currentPassword: PASSWORD,
+        username,
+        password: PASSWORD,
+        confirmPassword: PASSWORD,
+        allowedUpstreamHosts: ["mcp-example.com"],
+        siteName,
+      }),
+    });
+    const results = await Promise.all([setup("winner-a", "Gateway A"), setup("winner-b", "Gateway B")]);
+    expect(results.map((response) => response.status).sort()).toEqual([201, 409]);
+    const winner = await env.DB.prepare("SELECT username FROM admin_config WHERE id = 1").first<{ username: string }>();
+    const setting = await env.DB.prepare("SELECT value FROM system_settings WHERE key = 'site_name'").first<{ value: string }>();
+    expect(setting?.value).toBe(winner?.username === "winner-a" ? "Gateway A" : "Gateway B");
+    cookie = (results.find((response) => response.status === 201)!.headers.get("set-cookie") || "").split(";")[0]!;
+  });
+
   it("rejects unauthenticated management API and cross-origin writes", async () => {
     cookie = "";
     expect((await admin("/api/apps")).status).toBe(401);
@@ -101,6 +122,29 @@ describe("admin security and CRUD", () => {
     expect(missing.status).toBe(400);
   });
 
+  it("validates the final auth configuration on partial updates", async () => {
+    const app = await createApp({ authType: "headers", credentials: { headers: { "X-API-Key": "old-secret" } } });
+    const switched = await admin(`/api/apps/${app.id}`, {
+      method: "PATCH", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ authType: "bearer" }),
+    });
+    expect(switched.status).toBe(400);
+
+    const replaced = await admin(`/api/apps/${app.id}`, {
+      method: "PATCH", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ credentials: { headers: { "X-API-Key": "new-secret" } } }),
+    });
+    expect(replaced.status).toBe(200);
+    expect((await replaced.json() as any).app.authType).toBe("headers");
+
+    for (const body of ["null", "[]"]) {
+      const malformed = await admin(`/api/apps/${app.id}`, {
+        method: "PATCH", headers: { "Content-Type": "application/json" }, body,
+      });
+      expect(malformed.status).toBe(400);
+    }
+  });
+
   it("tests initialize and tools/list without calling a tool", async () => {
     const app = await createApp();
     const response = await admin(`/api/apps/${app.id}/test`, { method: "POST" });
@@ -112,5 +156,41 @@ describe("admin security and CRUD", () => {
     expect(state.requests.map((r) => r.body?.method)).toContain("initialize");
     expect(state.requests.map((r) => r.body?.method)).toContain("tools/list");
     expect(state.requests.some((r) => r.body?.method === "tools/call")).toBe(false);
+  });
+
+  it("rejects mismatched JSON-RPC IDs and never stores upstream error text", async () => {
+    const app = await createApp();
+    state.mode = "wrong-id";
+    const response = await admin(`/api/apps/${app.id}/test`, { method: "POST" });
+    expect(response.status).toBe(200);
+    const result = (await response.json() as any).result;
+    expect(result.status).toBe("error");
+    expect(result.error).toContain("request ID");
+    expect(result.error).not.toContain("upstream-token");
+
+    state.mode = "sensitive-error";
+    const sensitive = await admin(`/api/apps/${app.id}/test`, { method: "POST" });
+    const error = (await sensitive.json() as any).result.error as string;
+    expect(error).not.toContain("upstream-token");
+    expect(error).not.toContain("X-API-Key");
+  });
+
+  it("bounds SSE handshake parsing, paginates tools and skips unsupported capabilities", async () => {
+    const app = await createApp();
+    state.mode = "sse";
+    const sse = await admin(`/api/apps/${app.id}/test`, { method: "POST" });
+    expect((await sse.json() as any).result).toMatchObject({ status: "success", toolCount: 1 });
+
+    state.requests = [];
+    state.mode = "paginated";
+    const pages = await admin(`/api/apps/${app.id}/test`, { method: "POST" });
+    expect((await pages.json() as any).result).toMatchObject({ status: "success", toolCount: 2 });
+    expect(state.requests.filter((request) => request.body?.method === "tools/list")).toHaveLength(2);
+
+    state.requests = [];
+    state.mode = "no-tools";
+    const unsupported = await admin(`/api/apps/${app.id}/test`, { method: "POST" });
+    expect((await unsupported.json() as any).result).toMatchObject({ status: "success", toolCount: null });
+    expect(state.requests.some((request) => request.body?.method === "tools/list")).toBe(false);
   });
 });

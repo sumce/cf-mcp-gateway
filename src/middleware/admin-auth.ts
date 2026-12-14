@@ -67,21 +67,25 @@ async function verifySessionToken(env: Env, token: string): Promise<AdminIdentit
   if (!body || !signature || extra) return null;
   const expected = await hmacHex(secret, body);
   if (!safeEqual(signature, expected)) return null;
+  let payload: { sub?: string; role?: string; ver?: number; exp?: number };
   try {
-    const payload = JSON.parse(atob(body)) as { sub?: string; role?: string; ver?: number; exp?: number };
-    if (payload.role !== "admin" || typeof payload.sub !== "string" || !payload.exp || payload.exp < Date.now() / 1000) return null;
-    const config = await getAdminConfig(env);
-    if (config) {
-      if (config.initialized === 0 && payload.ver === 0 && env.ADMIN_PASSWORD) {
-        return { subject: "password:admin", via: "password" };
-      }
-      if (config.initialized !== 1 || payload.ver !== config.session_version) return null;
-      return { subject: `password:${config.username || payload.sub}`, via: "password" };
-    }
-    return { subject: "password:admin", via: "password" };
+    payload = JSON.parse(atob(body)) as typeof payload;
   } catch {
     return null;
   }
+  if (payload.role !== "admin" || typeof payload.sub !== "string" || !payload.exp || payload.exp < Date.now() / 1000) return null;
+
+  // A database outage must not turn an invalid/unknown installation state into
+  // a legacy session. getAdminConfig only returns null for a missing migration.
+  const config = await getAdminConfig(env);
+  if (config) {
+    if (config.initialized === 0 && payload.ver === 0 && env.ADMIN_PASSWORD) {
+      return { subject: "password:admin", via: "password" };
+    }
+    if (config.initialized !== 1 || payload.ver !== config.session_version) return null;
+    return { subject: `password:${config.username || payload.sub}`, via: "password" };
+  }
+  return { subject: "password:admin", via: "password" };
 }
 
 async function verifyAccessJwt(request: Request, env: Env): Promise<AdminIdentity | null> {

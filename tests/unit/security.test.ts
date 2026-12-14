@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { validateUpstreamUrl, validateCustomHeaders, canonicalBaseUrl } from "../../src/middleware/ssrf";
-import { slugSchema, RESERVED_SLUGS } from "../../src/services/validation";
+import { parsePatchApp, slugSchema, RESERVED_SLUGS } from "../../src/services/validation";
 import { encryptSecret, decryptSecret, loadMasterKeys, hmacHex } from "../../src/services/crypto";
 import { hashAdminPassword, verifyAdminPassword } from "../../src/services/password";
-import { normalizeAllowedHostList } from "../../src/services/installation";
+import { getAdminConfig, getEffectiveAllowedUpstreamHosts, getInstallationStatus, normalizeAllowedHostList } from "../../src/services/installation";
+import { prepareUpstreamBody } from "../../src/services/proxy";
+import type { Env } from "../../src/types";
 
 const hosts = "coolify.example.com, mcp.example.com";
 
@@ -101,5 +103,96 @@ describe("administrator setup controls", () => {
     expect(normalizeAllowedHostList(["MCP.Example.com", "api.example.com"])).toEqual(["mcp.example.com", "api.example.com"]);
     expect(() => normalizeAllowedHostList(["*.example.com"])).toThrow();
     expect(() => normalizeAllowedHostList(["127.0.0.1"])).toThrow();
+  });
+
+  it("treats only a missing migration table as legacy installation state", async () => {
+    const env = {
+      ADMIN_PASSWORD: "legacy-password",
+      DB: {
+        prepare: (sql: string) => ({
+          first: async () => {
+            if (sql.includes("admin_config")) throw new Error("D1_ERROR: no such table: admin_config: SQLITE_ERROR");
+            return null;
+          },
+        }),
+      },
+    } as unknown as Env;
+    await expect(getAdminConfig(env)).resolves.toBeNull();
+    await expect(getInstallationStatus(env)).resolves.toMatchObject({ mode: "legacy", initialized: true });
+  });
+
+  it("fails closed when installation or allowlist reads fail", async () => {
+    const env = {
+      ADMIN_PASSWORD: "legacy-password",
+      ALLOWED_UPSTREAM_HOSTS: "safe.example.com",
+      DB: {
+        prepare: () => ({ first: async () => { throw new Error("D1 temporarily unavailable"); } }),
+      },
+    } as unknown as Env;
+    await expect(getAdminConfig(env)).rejects.toMatchObject({ status: 503, code: "control_plane_unavailable" });
+    await expect(getEffectiveAllowedUpstreamHosts(env)).rejects.toMatchObject({ status: 503, code: "control_plane_unavailable" });
+  });
+
+  it("does not fall back to the deployment allowlist when initialized settings are missing", async () => {
+    for (const missingSettingsTable of [false, true]) {
+      const env = {
+        ALLOWED_UPSTREAM_HOSTS: "broader.example.com",
+        DB: {
+          prepare: (sql: string) => {
+            const first = async () => {
+              if (sql.includes("system_settings")) {
+                if (missingSettingsTable) throw new Error("D1_ERROR: no such table: system_settings: SQLITE_ERROR");
+                return null;
+              }
+              if (sql.includes("admin_config")) return { id: 1, initialized: 1 };
+              return null;
+            };
+            return { first, bind: () => ({ first }) };
+          },
+        },
+      } as unknown as Env;
+      await expect(getEffectiveAllowedUpstreamHosts(env)).rejects.toMatchObject({ status: 503, code: "control_plane_unavailable" });
+    }
+  });
+
+  it("does not treat a missing singleton configuration row as a legacy install", async () => {
+    const env = { DB: { prepare: () => ({ first: async () => null }) } } as unknown as Env;
+    await expect(getAdminConfig(env)).rejects.toMatchObject({ status: 503, code: "control_plane_unavailable" });
+  });
+});
+
+describe("partial application updates", () => {
+  it("interprets replacement credentials using the current auth type", () => {
+    const patch = parsePatchApp({ credentials: { headers: { "X-API-Key": "replacement" } } }, hosts, "headers");
+    expect(patch.credentialsProvided).toBe(true);
+    expect(patch.credentials?.headers).toEqual({ "x-api-key": "replacement" });
+  });
+
+  it("rejects null, arrays, empty credentials and conflicting clear requests", () => {
+    expect(() => parsePatchApp(null as unknown as Record<string, unknown>, hosts, "bearer")).toThrow();
+    expect(() => parsePatchApp([] as unknown as Record<string, unknown>, hosts, "bearer")).toThrow();
+    expect(() => parsePatchApp({ credentials: {} }, hosts, "bearer")).toThrow();
+    expect(() => parsePatchApp({ clearCredentials: true, credentials: { token: "new" } }, hosts, "bearer")).toThrow();
+  });
+});
+
+describe("bounded MCP request buffering", () => {
+  it("rejects unknown-length request streams as soon as they exceed the configured limit", async () => {
+    let cancelled = false;
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) { controller.enqueue(new Uint8Array(3)); },
+      cancel() { cancelled = true; },
+    });
+    const request = { method: "POST", headers: new Headers(), body } as unknown as Request;
+    await expect(prepareUpstreamBody(request, 5)).rejects.toMatchObject({ status: 413, code: "request_too_large" });
+    expect(cancelled).toBe(true);
+  });
+
+  it("buffers a body at the exact configured limit", async () => {
+    const request = { method: "POST", headers: new Headers(), body: new ReadableStream<Uint8Array>({
+      start(controller) { controller.enqueue(new Uint8Array([1, 2, 3])); controller.close(); },
+    }) } as unknown as Request;
+    const result = await prepareUpstreamBody(request, 3);
+    expect([...new Uint8Array(result!)]).toEqual([1, 2, 3]);
   });
 });

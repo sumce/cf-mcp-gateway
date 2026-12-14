@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ScrollText, ChevronLeft, ChevronRight, Filter } from "lucide-react";
 import { api, type AppItem, type LogItem } from "../lib/api";
 import { EmptyState, ErrorNotice, Spinner, timeAgo } from "../components/ui";
@@ -11,14 +11,22 @@ export function Logs() {
   const [appId, setAppId] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const requestSequence = useRef(0);
 
-  useEffect(() => { void api.apps().then((data) => setApps(data.apps)).catch(() => undefined); }, []);
+  useEffect(() => { void api.apps(1, 100).then((data) => setApps(data.apps)).catch(() => undefined); }, []);
   useEffect(() => {
+    const sequence = ++requestSequence.current;
     setLoading(true);
     api.logs(page, appId || undefined).then((data) => {
-      setLogs(data.logs); setTotal(data.pagination.total); setError(null);
-    }).catch((err) => setError(err instanceof Error ? err.message : "Failed to load logs"))
-      .finally(() => setLoading(false));
+      if (sequence === requestSequence.current) {
+        setLogs(data.logs); setTotal(data.pagination.total); setError(null);
+      }
+    }).catch((err) => {
+      if (sequence === requestSequence.current) setError(err instanceof Error ? err.message : "Failed to load logs");
+    }).finally(() => {
+      if (sequence === requestSequence.current) setLoading(false);
+    });
+    return () => { if (sequence === requestSequence.current) requestSequence.current++; };
   }, [page, appId]);
 
   const pages = Math.max(1, Math.ceil(total / 25));

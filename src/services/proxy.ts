@@ -19,7 +19,7 @@ const HOP_BY_HOP = new Set([
 const STRIPPED_RESPONSE_HEADERS = new Set([
   "connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
   "te", "trailer", "transfer-encoding", "upgrade", "content-length",
-  "set-cookie", "set-cookie2", "www-authenticate", "server", "x-powered-by",
+  "set-cookie", "set-cookie2", "www-authenticate", "server", "x-powered-by", "mcp-session-id",
 ]);
 
 export interface DecodedCredentials {
@@ -61,13 +61,42 @@ export function upstreamHeaders(request: Request, app: AppRecord, credentials: D
 
 export async function prepareUpstreamBody(request: Request, maxBytes = 4_194_304): Promise<ArrayBuffer | undefined> {
   if (request.method === "GET" || request.method === "HEAD") return undefined;
-  const declared = Number(request.headers.get("content-length") || 0);
-  const limit = Math.min(16_777_216, Math.max(65_536, maxBytes));
-  if (declared > limit) throw new HttpError(413, "request_too_large", "MCP JSON-RPC request body is too large");
-  // Buffer only JSON-RPC messages, never SSE responses.
-  const body = await request.arrayBuffer();
-  if (body.byteLength > limit) throw new HttpError(413, "request_too_large", "MCP JSON-RPC request body is too large");
-  return body;
+  const body = request.body;
+  if (!body) return undefined;
+  const configuredLimit = Number.isFinite(maxBytes) ? Math.trunc(maxBytes) : 4_194_304;
+  const limit = Math.min(16_777_216, Math.max(1, configuredLimit));
+  const declaredHeader = request.headers.get("content-length");
+  if (declaredHeader && /^\d+$/.test(declaredHeader) && Number(declaredHeader) > limit) {
+    await body.cancel().catch(() => undefined);
+    throw new HttpError(413, "request_too_large", "MCP JSON-RPC request body is too large");
+  }
+
+  // Enforce the cap as chunks arrive so an unknown Content-Length cannot cause
+  // the Worker to allocate an unbounded ArrayBuffer first.
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > limit) {
+        await reader.cancel().catch(() => undefined);
+        throw new HttpError(413, "request_too_large", "MCP JSON-RPC request body is too large");
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const bytes = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return bytes.buffer;
 }
 
 export async function fetchUpstream(
@@ -150,7 +179,7 @@ export function isInitializeRequest(body: unknown): boolean {
 }
 
 export function isJsonRpcMessage(body: unknown): boolean {
-  return !!body && typeof body === "object" && typeof (body as { jsonrpc?: unknown }).jsonrpc === "string";
+  return !!body && typeof body === "object" && (body as { jsonrpc?: unknown }).jsonrpc === "2.0";
 }
 
 export function gatewaySessionId(): string {

@@ -19,9 +19,43 @@ export async function getAppBySlug(env: Env, slug: string, activeOnly = false): 
 export async function listApps(env: Env, includeDisabled = true): Promise<AppRecord[]> {
   const enabled = includeDisabled ? "" : "AND enabled = 1";
   const result = await env.DB.prepare(
-    `SELECT ${APP_COLUMNS} FROM apps WHERE deleted_at IS NULL ${enabled} ORDER BY created_at ASC`,
+    `SELECT ${APP_COLUMNS} FROM apps WHERE deleted_at IS NULL ${enabled} ORDER BY updated_at DESC, created_at DESC`,
   ).all<AppRecord>();
   return result.results;
+}
+
+export async function searchAppsPage(
+  env: Env,
+  options: { page: number; pageSize: number; query?: string; status?: string; sort?: string },
+): Promise<{ apps: AppRecord[]; total: number }> {
+  const conditions = ["deleted_at IS NULL"];
+  const bindings: Array<string | number> = [];
+  if (options.query) {
+    conditions.push("(name LIKE ? OR slug LIKE ?)");
+    const term = `%${options.query}%`;
+    bindings.push(term, term);
+  }
+  if (options.status === "enabled") conditions.push("enabled = 1");
+  if (options.status === "disabled") conditions.push("enabled = 0");
+  if (options.status === "untested") conditions.push("last_test_status IS NULL");
+  if (options.status === "success") conditions.push("last_test_status = 'success'");
+  if (options.status === "error") conditions.push("last_test_status = 'error'");
+  const where = `WHERE ${conditions.join(" AND ")}`;
+  const orderBy = options.sort === "name"
+    ? "name COLLATE NOCASE ASC, created_at DESC"
+    : options.sort === "status"
+      ? "CASE WHEN last_test_status = 'error' THEN 0 WHEN last_test_status IS NULL THEN 1 ELSE 2 END ASC, updated_at DESC"
+      : options.sort === "created"
+        ? "created_at DESC"
+        : "updated_at DESC, created_at DESC";
+  const offset = (options.page - 1) * options.pageSize;
+  const [rows, count] = await Promise.all([
+    env.DB.prepare(`SELECT ${APP_COLUMNS} FROM apps ${where} ORDER BY ${orderBy} LIMIT ? OFFSET ?`)
+      .bind(...bindings, options.pageSize, offset).all<AppRecord>(),
+    env.DB.prepare(`SELECT COUNT(*) AS total FROM apps ${where}`)
+      .bind(...bindings).first<{ total: number }>(),
+  ]);
+  return { apps: rows.results, total: count?.total ?? 0 };
 }
 
 export async function listActiveResources(env: Env, baseUrl: string): Promise<Array<{ slug: string; resource: string; name: string }>> {

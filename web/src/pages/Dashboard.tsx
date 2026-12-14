@@ -1,86 +1,93 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { ServerCog, Activity, TriangleAlert, ShieldCheck, Plus, ArrowRight, Waypoints, KeyRound } from "lucide-react";
-import { api, type AppItem } from "../lib/api";
-import { CopyButton, ErrorNotice, Spinner, StatusBadge, TestBadge, timeAgo } from "../components/ui";
+import { Activity, ArrowRight, Plus, ServerCog, ShieldCheck, TriangleAlert } from "lucide-react";
+import { api, type AppItem, type LogItem } from "../lib/api";
+import { CopyButton, EmptyState, ErrorNotice, Spinner, StatusBadge, TestBadge, timeAgo } from "../components/ui";
 
 interface Stats { apps: number; enabledApps: number; calls24h: number; errors24h: number; activeGrants: number }
 
 export function Dashboard() {
   const [stats, setStats] = useState<Stats | null>(null);
   const [apps, setApps] = useState<AppItem[]>([]);
-  const [error, setError] = useState<string | null>(null);
+  const [logs, setLogs] = useState<LogItem[]>([]);
+  const [errors, setErrors] = useState<string[]>([]);
+  const [appsLoaded, setAppsLoaded] = useState(false);
   const [loading, setLoading] = useState(true);
 
   const load = async () => {
-    try {
-      const [dash, appData] = await Promise.all([api.dashboard(), api.apps()]);
-      setStats(dash.stats);
-      setApps(appData.apps);
-      setError(null);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load dashboard");
-    } finally {
-      setLoading(false);
-    }
+    setLoading(true);
+    const [dashboardResult, appsResult, logsResult] = await Promise.allSettled([
+      api.dashboard(), api.apps(1, 5), api.logs(1),
+    ]);
+    const nextErrors: string[] = [];
+    if (dashboardResult.status === "fulfilled") setStats(dashboardResult.value.stats);
+    else { setStats(null); nextErrors.push("Dashboard metrics are unavailable."); }
+    if (appsResult.status === "fulfilled") { setApps(appsResult.value.apps); setAppsLoaded(true); }
+    else { setAppsLoaded(false); nextErrors.push("Server list is unavailable."); }
+    if (logsResult.status === "fulfilled") setLogs(logsResult.value.logs.slice(0, 5));
+    else { setLogs([]); nextErrors.push("Recent activity is unavailable."); }
+    setErrors(nextErrors);
+    setLoading(false);
   };
   useEffect(() => { void load(); }, []);
 
   const cards = [
-    { label: "MCP applications", value: stats?.apps ?? "—", hint: `${stats?.enabledApps ?? 0} enabled`, icon: ServerCog, color: "text-sky-300 bg-sky-400/10" },
-    { label: "MCP calls · 24h", value: stats?.calls24h ?? "—", hint: "All authenticated methods", icon: Activity, color: "text-emerald-300 bg-emerald-400/10" },
-    { label: "Errors · 24h", value: stats?.errors24h ?? "—", hint: "HTTP 4xx and 5xx responses", icon: TriangleAlert, color: "text-amber-300 bg-amber-400/10" },
-    { label: "OAuth grants", value: stats?.activeGrants ?? "—", hint: "Indexed active consents", icon: ShieldCheck, color: "text-violet-300 bg-violet-400/10" },
+    { label: "MCP servers", value: stats?.apps ?? "—", hint: stats ? `${stats.enabledApps} enabled` : "Unavailable", icon: ServerCog },
+    { label: "Requests · 24h", value: stats?.calls24h ?? "—", hint: stats ? "Recorded MCP requests" : "Unavailable", icon: Activity },
+    { label: "HTTP errors · 24h", value: stats?.errors24h ?? "—", hint: stats ? "Recorded 4xx and 5xx responses" : "Unavailable", icon: TriangleAlert },
+    { label: "Grant records", value: stats?.activeGrants ?? "—", hint: stats ? "OAuth grants indexed in D1" : "Unavailable", icon: ShieldCheck },
   ];
 
   if (loading) return <div className="grid min-h-[40vh] place-items-center text-slate-500"><Spinner size={24} /></div>;
+  const needsAttention = apps.filter((app) => app.lastTest?.status === "error");
 
   return <div>
-    <ErrorNotice message={error} />
-    <section className="card mb-7 p-6 sm:p-8">
-      <div className="max-w-3xl">
-        <div className="mb-3 inline-flex items-center gap-2 text-[11px] font-bold uppercase tracking-[0.18em] text-[#67dcb5]"><Waypoints size={14} /> {apps.length === 0 ? "First-use checklist" : "Gateway overview"}</div>
-        <h2 className="text-2xl font-bold tracking-tight sm:text-[30px]">{apps.length === 0 ? "Connect your first MCP server." : "Keep your MCP gateway healthy."}</h2>
-        <p className="mt-3 text-sm leading-6 text-slate-400">{apps.length === 0 ? "Complete the short setup path below. Credentials stay encrypted at rest and never reach MCP clients." : "Review real traffic, authorization and connection-test results from one place."}</p>
-        {apps.length === 0 ? <div className="mt-6 grid gap-2 text-sm sm:grid-cols-2"><div className="rounded-xl border border-[#243141] bg-[#0b1118] px-4 py-3 text-slate-300"><span className="mr-2 text-emerald-300">1</span> Add an allowed upstream hostname</div><div className="rounded-xl border border-[#243141] bg-[#0b1118] px-4 py-3 text-slate-300"><span className="mr-2 text-emerald-300">2</span> Add and test the MCP service</div><div className="rounded-xl border border-[#243141] bg-[#0b1118] px-4 py-3 text-slate-300"><span className="mr-2 text-emerald-300">3</span> Copy the public MCP URL</div><div className="rounded-xl border border-[#243141] bg-[#0b1118] px-4 py-3 text-slate-300"><span className="mr-2 text-emerald-300">4</span> Authorize it in your client</div></div> : null}
-        <div className="mt-6 flex flex-wrap gap-3"><Link to="/servers/new" className="btn-primary"><Plus size={17} /> {apps.length === 0 ? "Add MCP server" : "Add another server"}</Link><Link to="/servers" className="btn-secondary">Manage servers <ArrowRight size={15} /></Link></div>
-      </div>
+    <ErrorNotice message={errors.length ? errors.join(" ") : null} />
+    <section className="mb-7 flex flex-wrap items-end justify-between gap-4">
+      <div><h2 className="text-xl font-semibold tracking-tight">Gateway status</h2><p className="mt-1 text-sm text-slate-500">Current services, recorded requests and recent changes.</p></div>
+      <Link to="/servers/new" className="btn-primary"><Plus size={16} /> Add MCP server</Link>
     </section>
 
-    <section className="mb-7 grid grid-cols-2 gap-3 xl:grid-cols-4 xl:gap-4">
-      {cards.map(({ label, value, hint, icon: Icon, color }) => <div key={label} className="card p-4 sm:p-5">
-        <div className="flex items-start justify-between gap-2">
-          <div className="text-[11px] font-semibold text-slate-500 sm:text-xs">{label}</div>
-          <div className={`grid h-8 w-8 place-items-center rounded-lg ${color}`}><Icon size={16} /></div>
-        </div>
-        <div className="mt-2 text-2xl font-bold tracking-tight sm:text-3xl">{value}</div>
-        <div className="mt-1 text-[11px] text-slate-600">{hint}</div>
+    <section aria-label="Gateway metrics" className="mb-8 grid grid-cols-2 gap-3 xl:grid-cols-4 xl:gap-5">
+      {cards.map(({ label, value, hint, icon: Icon }) => <div key={label} className="border-b border-[#29313a] py-4 sm:py-5">
+        <div className="flex items-center gap-2 text-sm text-slate-500"><Icon size={15} />{label}</div>
+        <div className="mt-2 text-2xl font-semibold tracking-tight sm:text-3xl">{value}</div>
+        <div className="mt-1 text-xs text-slate-500">{hint}</div>
       </div>)}
     </section>
 
-    <section className="card overflow-hidden">
-      <div className="flex items-center justify-between border-b border-[#202c39] px-5 py-4">
-        <div><h3 className="text-sm font-bold">Recent servers</h3><p className="mt-0.5 text-xs text-slate-500">Latest connection test and endpoint</p></div>
-        <Link to="/servers" className="text-xs font-semibold text-[#6ee7b7] hover:text-[#a2f5d5]">View all</Link>
+    <div className="grid gap-8 xl:grid-cols-[minmax(0,1.2fr)_minmax(300px,0.8fr)]">
+      <section>
+        <div className="mb-3 flex items-center justify-between"><h3 className="text-base font-semibold">Recent servers</h3><Link to="/servers" className="text-sm text-slate-500 hover:text-slate-200">View all <ArrowRight className="ml-1 inline" size={14} /></Link></div>
+        {!appsLoaded ? <p className="py-8 text-sm text-slate-500">Server data could not be loaded.</p>
+          : apps.length === 0 ? <EmptyState icon={<ServerCog size={24} />} title="No MCP servers yet" description="Add an allowed HTTPS upstream, test its connection, then share its gateway URL with an MCP client." action={<Link to="/servers/new" className="btn-primary"><Plus size={15} /> Add MCP server</Link>} />
+            : <div className="divide-y divide-[#29313a] border-y border-[#29313a]">
+              {apps.slice(0, 5).map((app) => <div key={app.id} className="flex flex-col gap-3 py-4 sm:flex-row sm:items-center">
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2"><Link to={`/servers/${app.id}/edit`} className="font-medium hover:underline">{app.name}</Link><StatusBadge enabled={app.enabled} /><TestBadge app={app} /></div>
+                  <div className="mt-1 truncate font-mono text-xs text-slate-500">{app.proxyUrl}</div>
+                  <div className="mt-1 text-xs text-slate-500">Updated {timeAgo(app.updatedAt)}</div>
+                </div>
+                <CopyButton value={app.proxyUrl} />
+              </div>)}
+            </div>}
+      </section>
+
+      <div className="space-y-8">
+        <section>
+          <h3 className="mb-3 text-base font-semibold">Needs attention</h3>
+          {needsAttention.length === 0
+            ? <p className="border-y border-[#29313a] py-4 text-sm text-slate-500">{appsLoaded ? "No failed connection tests recorded." : "Status is unavailable."}</p>
+            : <ul className="divide-y divide-[#29313a] border-y border-[#29313a]">{needsAttention.slice(0, 5).map((app) => <li key={app.id} className="flex items-start justify-between gap-3 py-3"><div className="min-w-0"><Link className="font-medium hover:underline" to={`/servers/${app.id}/edit`}>{app.name}</Link><p className="mt-1 truncate text-xs text-slate-500">{app.lastTest?.error}</p></div><span className="shrink-0 text-xs text-slate-500">{timeAgo(app.lastTest?.at ?? null)}</span></li>)}</ul>}
+        </section>
+        <section>
+          <div className="mb-3 flex items-center justify-between"><h3 className="text-base font-semibold">Recent activity</h3><Link to="/logs" className="text-sm text-slate-500 hover:text-slate-200">View logs <ArrowRight className="ml-1 inline" size={14} /></Link></div>
+          {errors.some((error) => error.startsWith("Recent activity"))
+            ? <p className="border-y border-[#29313a] py-4 text-sm text-slate-500">Activity is unavailable.</p>
+            : logs.length === 0 ? <p className="border-y border-[#29313a] py-4 text-sm text-slate-500">No recent audit records.</p>
+              : <ul className="divide-y divide-[#29313a] border-y border-[#29313a]">{logs.map((log) => <li key={log.id} className="flex items-center justify-between gap-3 py-3"><div className="min-w-0"><p className="truncate text-sm font-medium">{log.action}{log.appName ? ` · ${log.appName}` : ""}</p><p className="mt-1 truncate text-xs text-slate-500">{log.actorId || "System"}</p></div><span className="shrink-0 text-xs text-slate-500">{timeAgo(log.createdAt)}</span></li>)}</ul>}
+        </section>
       </div>
-      {apps.length === 0 ? <div className="px-6 py-14 text-center">
-        <KeyRound className="mx-auto mb-3 text-slate-600" size={30} />
-        <h4 className="font-semibold">No upstream connected yet</h4>
-        <p className="mx-auto mt-2 max-w-md text-sm text-slate-500">Start with Coolify: allow its hostname in <code className="text-slate-300">ALLOWED_UPSTREAM_HOSTS</code>, then add its MCP URL and read-only API token.</p>
-        <Link to="/servers/new" className="btn-primary mt-5"><Plus size={16} /> Add your first server</Link>
-      </div> : <div className="divide-y divide-[#1b2631]">
-        {apps.slice(0, 5).map((app) => <div key={app.id} className="flex flex-col gap-4 px-5 py-4 sm:flex-row sm:items-center">
-          <div className="min-w-0 flex-1">
-            <div className="flex flex-wrap items-center gap-2"><Link to={`/servers/${app.id}/edit`} className="font-semibold hover:text-[#74efc3]">{app.name}</Link><StatusBadge enabled={app.enabled} /></div>
-            <div className="mt-1 truncate font-mono text-[11px] text-slate-500">{app.proxyUrl}</div>
-          </div>
-          <div className="flex items-center gap-4">
-            <TestBadge app={app} />
-            <span className="hidden text-[11px] text-slate-600 md:block">{timeAgo(app.lastTest?.at ?? null)}</span>
-            <CopyButton value={app.proxyUrl} />
-          </div>
-        </div>)}
-      </div>}
-    </section>
+    </div>
   </div>;
 }
