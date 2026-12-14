@@ -9,7 +9,7 @@ set -euo pipefail
 #   SECRETS_FILE=/secure/path/secrets.env
 #     CREDENTIAL_MASTER_KEY=<base64 32 bytes>
 #     ADMIN_SESSION_SECRET=<48+ random bytes hex>
-#     SETUP_TOKEN=<high-entropy one-time setup token>
+#     SETUP_TOKEN=<high-entropy one-time setup token> (optional; requires ENABLE_SETUP_TOKEN=true at build time)
 #     ADMIN_PASSWORD=<strong password> (or configure Cloudflare Access instead)
 #
 # Optional: ADMIN_EMAILS, ACCESS_TEAM_DOMAIN, ACCESS_AUD.

@@ -8,6 +8,7 @@ ADMIN_SESSION_SECRET=replace-with-long-random-secret
 # ADMIN_EMAILS=admin@example.com
 # Optional password bootstrap for local development or break-glass access.
 # ADMIN_PASSWORD=replace-with-a-long-unique-password
-# Required for first-run setup when Cloudflare Access is not configured.
+# Optional one-time ownership token for first-run setup.
+# Use this when Cloudflare Access and the legacy ADMIN_PASSWORD are unavailable.
 # Generate with: openssl rand -hex 32
 # SETUP_TOKEN=replace-with-one-time-high-entropy-token

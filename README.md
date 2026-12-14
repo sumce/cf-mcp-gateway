@@ -34,8 +34,8 @@ tables from `0001_init.sql`.
 ```bash
 pnpm install
 cp .dev.vars.example .dev.vars
-# 编辑 .dev.vars，至少设置 CREDENTIAL_MASTER_KEY、ADMIN_SESSION_SECRET 和 SETUP_TOKEN。
-# 本地开发也可设置 ADMIN_PASSWORD。
+# 编辑 .dev.vars，至少设置 CREDENTIAL_MASTER_KEY 和 ADMIN_SESSION_SECRET。
+# 首次初始化可使用 SETUP_TOKEN、ADMIN_PASSWORD 或 Cloudflare Access。
 pnpm build:web
 
 # 仅首次：对本地 Wrangler 测试配置应用迁移。
@@ -114,8 +114,11 @@ pnpm build
 npx cf deploy --secrets-file /secure/path/secrets.env
 ```
 
-生产环境至少配置一个高熵 `SETUP_TOKEN`（例如 `openssl rand -hex 32`），
-或配置 Cloudflare Access 的管理员身份。首次初始化成功后，令牌入口永久关闭，
+首次初始化必须提供所有权证明：高熵 `SETUP_TOKEN`、现有 `ADMIN_PASSWORD`，
+或 Cloudflare Access 管理员身份。使用 `SETUP_TOKEN` 时，在 Cloudflare Builds
+的构建环境设置 `ENABLE_SETUP_TOKEN=true`，并在 Worker Secrets 中配置该值；
+不使用该方式时不要设置此开关，避免部署要求一个未配置的 Secret。首次
+初始化成功后，令牌入口永久关闭，
 并发请求只有一个能领取 `admin_config` 单例记录。旧版本只有
 `ADMIN_PASSWORD` 时，迁移后的登录页会提供迁移流程；完成后数据库哈希优先，
 旧 Secret 不再是持久化绕过入口。
@@ -131,9 +134,12 @@ D1 设置的兼容回退。删除主机后，新的连接测试和 MCP 代理请
 ```dotenv
 CREDENTIAL_MASTER_KEY=<base64 32 bytes>
 ADMIN_SESSION_SECRET=<hex 48 bytes>
-SETUP_TOKEN=<high-entropy one-time token>
 ADMIN_PASSWORD=<long unique password>
 ```
+
+`SETUP_TOKEN` 是可选项。如果将 `ENABLE_SETUP_TOKEN=true` 加到 Cloudflare Builds
+的构建环境，还需在 Secrets 文件中加入 `SETUP_TOKEN=<high-entropy one-time token>`；
+否则使用 Access 身份或已有 `ADMIN_PASSWORD` 完成首次设置/迁移。
 
 如果只使用 Cloudflare Access，设置 `ENABLE_ADMIN_PASSWORD=false` 后部署即可不上传 `ADMIN_PASSWORD` 和 `ADMIN_SESSION_SECRET`。`ADMIN_SESSION_SECRET` 只用于管理员密码会话签名；OAuth 授权/同意事务由官方 Provider 独立处理。若保留密码 secret，密码登录仍可作为 break-glass 入口。
 

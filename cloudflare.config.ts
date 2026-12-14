@@ -39,7 +39,7 @@ export default defineConfig(({ mode }) => ({
         ADMIN_SESSION_SECRET: bindings.secret(),
         ADMIN_PASSWORD: bindings.secret(),
       }),
-      SETUP_TOKEN: bindings.secret(),
+      ...(process.env.ENABLE_SETUP_TOKEN === "true" ? { SETUP_TOKEN: bindings.secret() } : {}),
       ENABLE_DCR: bindings.text("true"),
       ENABLE_CIMD: bindings.text("true"),
       CREDENTIAL_KEY_VERSION: bindings.text("v1"),
