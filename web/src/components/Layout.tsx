@@ -97,7 +97,7 @@ export function Layout({ identity, onLogout }: { identity: { email?: string; via
 
   return (
     <div className="min-h-screen lg:grid lg:grid-cols-[252px_minmax(0,1fr)]">
-      <aside className="fixed inset-y-0 left-0 z-40 hidden w-[252px] border-r border-[#1c2833] bg-[#0b1118]/95 lg:block">{sidebar}</aside>
+      <aside className="sticky top-0 z-40 hidden h-screen w-[252px] border-r border-[#1c2833] bg-[#0b1118]/95 lg:block">{sidebar}</aside>
       {mobileOpen && (
         <div className="fixed inset-0 z-50 lg:hidden">
           <button className="absolute inset-0 bg-black/70" onClick={() => setMobileOpen(false)} aria-label="Close navigation overlay" />
