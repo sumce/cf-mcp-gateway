@@ -60,6 +60,12 @@ export interface InstallationCheck {
   message: string;
 }
 
+export interface PublicPreferences {
+  language: "en" | "zh-CN" | "zh-TW";
+  theme: "light" | "dark" | "system";
+  siteName: string;
+}
+
 export class ApiClientError extends Error {
   constructor(public status: number, public code: string, message: string) {
     super(message);
@@ -93,7 +99,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
-  status: () => request<{ status: InstallationStatus; checks: InstallationCheck[] }>("/api/admin/status"),
+  status: () => request<{ status: InstallationStatus; checks: InstallationCheck[]; preferences: PublicPreferences }>("/api/admin/status"),
   session: () => request<{ identity: { subject: string; email?: string; via: string } }>("/api/admin/session"),
   login: (password: string) => request<{ identity: unknown }>("/api/admin/login", { method: "POST", body: JSON.stringify({ password }) }),
   setup: (body: unknown) => request<{ identity: unknown; status: InstallationStatus }>("/api/admin/setup", { method: "POST", body: JSON.stringify(body) }),

@@ -2,15 +2,18 @@ import { useEffect, useState, type FormEvent } from "react";
 import { Waypoints, KeyRound, ArrowRight } from "lucide-react";
 import { api, type InstallationStatus } from "../lib/api";
 import { ErrorNotice, Spinner } from "../components/ui";
+import { useI18n } from "../i18n";
 
 export function Login({ onSuccess }: { onSuccess: () => void }) {
+  const { t } = useI18n();
   const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<InstallationStatus | null>(null);
+  const [siteName, setSiteName] = useState("CF MCP Gateway");
 
   useEffect(() => {
-    void api.status().then((data) => setStatus(data.status)).catch(() => undefined);
+    void api.status().then((data) => { setStatus(data.status); setSiteName(data.preferences.siteName); }).catch(() => undefined);
   }, []);
 
   const submit = async (event: FormEvent) => {
@@ -21,25 +24,23 @@ export function Login({ onSuccess }: { onSuccess: () => void }) {
     finally { setLoading(false); }
   };
 
-  return <div className="relative grid min-h-screen place-items-center overflow-hidden p-5">
-    <div className="absolute left-1/2 top-0 h-[420px] w-[620px] -translate-x-1/2 rounded-full bg-[#45e0a8]/[0.07] blur-[120px]" />
-    <div className="relative w-full max-w-[420px]">
-      <div className="mb-7 text-center">
-        <div className="mx-auto mb-4 grid h-14 w-14 place-items-center rounded-2xl bg-[#45e0a8] text-[#06251b] shadow-[0_0_50px_#45e0a825]"><Waypoints size={28} strokeWidth={2.3} /></div>
-        <h1 className="text-2xl font-bold tracking-tight">CF MCP Gateway</h1>
-        <p className="mt-2 text-sm text-slate-500">Sign in to manage private MCP connections.</p>
+  return <div className="grid min-h-screen place-items-center bg-[var(--ui-canvas)] p-5">
+    <div className="w-full max-w-[400px]">
+      <div className="mb-8">
+        <div className="mb-5 flex items-center gap-3"><div className="app-brand-mark grid h-9 w-9 place-items-center rounded-lg"><Waypoints size={19} strokeWidth={2} /></div><h1 className="text-xl font-semibold tracking-tight">{siteName}</h1></div>
+        <p className="text-sm text-slate-500">{t("Sign in to manage private MCP connections.")}</p>
       </div>
-      <div className="card p-6 sm:p-7">
+      <div className="card p-5 sm:p-6">
         <ErrorNotice message={error} />
         <form onSubmit={submit}>
-          <label className="label" htmlFor="password">Administrator password</label>
-          <div className="relative"><KeyRound size={16} className="absolute left-3.5 top-3.5 text-slate-600" /><input id="password" className="input !py-3 !pl-10" type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} required autoFocus placeholder="Enter admin password" /></div>
-          <button className="btn-primary mt-5 w-full !py-3" disabled={loading}>{loading ? <Spinner /> : <ArrowRight size={16} />}{loading ? "Signing in…" : "Sign in"}</button>
+          <label className="label" htmlFor="password">{t("Administrator password")}</label>
+          <div className="relative"><KeyRound size={16} className="absolute left-3.5 top-3.5 text-slate-500" /><input id="password" className="input !pl-10" type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} required autoFocus placeholder={t("Enter admin password")} /></div>
+          <button className="btn-primary mt-5 w-full" disabled={loading}>{loading ? <Spinner /> : <ArrowRight size={16} />}{loading ? t("Signing in…") : t("Sign in")}</button>
         </form>
-        {status?.setupRequired && <a href="/admin/setup" className="mt-4 flex items-center justify-center rounded-xl border border-sky-400/20 bg-sky-400/[0.05] px-4 py-3 text-xs font-semibold text-sky-200 hover:bg-sky-400/[0.1]">{status.mode === "legacy" ? "Migrate legacy administrator" : "Start first-run setup"}</a>}
-        <p className="mt-5 text-center text-[11px] leading-5 text-slate-600">Cloudflare Access identities are accepted automatically when configured. MCP clients use OAuth, not this admin password.</p>
+        {status?.setupRequired && <a href="/admin/setup" className="btn-secondary mt-4 w-full text-sm">{status.mode === "legacy" ? t("Migrate legacy administrator") : t("Start first-run setup")}</a>}
+        <p className="mt-5 text-sm leading-6 text-slate-500">{t("Cloudflare Access identities are accepted automatically when configured. MCP clients use OAuth, not this admin password.")}</p>
       </div>
-      <p className="mt-6 text-center font-mono text-[10px] uppercase tracking-[0.18em] text-slate-700">Cloudflare Workers · D1 · KV</p>
+      <p className="mt-5 text-xs text-slate-500">{t("Cloudflare Workers · D1 · KV")}</p>
     </div>
   </div>;
 }

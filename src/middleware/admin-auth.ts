@@ -185,7 +185,7 @@ export async function changeAdminPassword(env: Env, currentPassword: string, nex
   return config.username;
 }
 
-export function enforceSameOrigin(request: Request, baseUrl: string): void {
+export function enforceSameOrigin(request: Request, _baseUrl: string): void {
   if (!["POST", "PUT", "PATCH", "DELETE"].includes(request.method)) return;
   const origin = request.headers.get("Origin");
   const fetchSite = request.headers.get("Sec-Fetch-Site");
@@ -193,7 +193,10 @@ export function enforceSameOrigin(request: Request, baseUrl: string): void {
     throw new HttpError(403, "csrf_rejected", "Cross-origin write rejected");
   }
   if (origin) {
-    const expected = new URL(baseUrl).origin;
+    // The dashboard may be reached through a custom hostname or a workers.dev
+    // alias. Same-origin policy is defined by the host receiving this request,
+    // not the separately configured OAuth issuer/public resource URL.
+    const expected = new URL(request.url).origin;
     if (origin.replace(/\/+$/, "") !== expected) throw new HttpError(403, "csrf_rejected", "Cross-origin write rejected");
     return;
   }

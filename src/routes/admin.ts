@@ -32,7 +32,12 @@ adminRouter.get("/status", async (c) => {
   checks.push({ id: "encryption", status: c.env.CREDENTIAL_MASTER_KEY ? "ok" : "error", message: c.env.CREDENTIAL_MASTER_KEY ? "Credential encryption is configured" : "Configure CREDENTIAL_MASTER_KEY" });
   checks.push({ id: "session", status: c.env.ADMIN_SESSION_SECRET && c.env.ADMIN_SESSION_SECRET.length >= 32 ? "ok" : status.mode === "ready" && c.env.ACCESS_TEAM_DOMAIN ? "warning" : "error", message: c.env.ADMIN_SESSION_SECRET && c.env.ADMIN_SESSION_SECRET.length >= 32 ? "Admin password sessions are configured" : "Configure ADMIN_SESSION_SECRET or use Access-only administration" });
   checks.push({ id: "ownership", status: status.initialized || status.setupAvailable ? "ok" : "error", message: status.initialized ? "Administrator is initialized" : status.setupAvailable ? "An ownership check is available" : "Configure SETUP_TOKEN or Cloudflare Access" });
-  return c.json({ status, checks }, 200, { "Cache-Control": "no-store, max-age=0" });
+  const preferences = {
+    language: (await getSystemSetting(c.env, "language")) || "en",
+    theme: (await getSystemSetting(c.env, "theme")) || "system",
+    siteName: (await getSystemSetting(c.env, "siteName")) || "CF MCP Gateway",
+  };
+  return c.json({ status, checks, preferences }, 200, { "Cache-Control": "no-store, max-age=0" });
 });
 
 const setupSchema = z.object({

@@ -1,11 +1,13 @@
 import { useEffect, useState } from "react";
-import { CircleHelp, Database, ExternalLink, Globe2, KeyRound, LockKeyhole, Save, ShieldCheck } from "lucide-react";
+import { ExternalLink, LockKeyhole, Save } from "lucide-react";
 import { api } from "../lib/api";
 import { ErrorNotice, Spinner } from "../components/ui";
+import { useI18n } from "../i18n";
 
 type SettingsState = Record<string, unknown>;
 
 export function Settings() {
+  const { t } = useI18n();
   const [settings, setSettings] = useState<SettingsState | null>(null);
   const [hosts, setHosts] = useState("");
   const [siteName, setSiteName] = useState("");
@@ -56,40 +58,66 @@ export function Settings() {
 
   if (!settings) return <div className="grid min-h-[40vh] place-items-center">{error ? <ErrorNotice message={error} /> : <Spinner size={24} />}</div>;
   const rows: Array<[string, string]> = [
-    ["Canonical public origin", String(settings.publicBaseUrl)],
-    ["Cloudflare Access", settings.accessConfigured ? "Configured and verified on each request" : "Not configured — password session required"],
-    ["Dynamic client registration", settings.dcrEnabled ? "Enabled (rate limited)" : "Disabled"],
-    ["Client ID Metadata Documents", settings.cimdEnabled ? "Enabled" : "Disabled"],
-    ["Credential key version", String(settings.credentialKeyVersion)],
-    ["Credential master key", settings.credentialMasterKeyConfigured ? "Configured as Worker Secret" : "Missing"],
-    ["Audit retention", `${settings.logRetentionDays} days`],
-    ["MCP protocol", String(settings.protocol)],
+    [t("Canonical public origin"), String(settings.publicBaseUrl)],
+    [t("Cloudflare Access"), settings.accessConfigured ? t("Configured and verified on each request") : t("Not configured — password session required")],
+    [t("Dynamic client registration"), settings.dcrEnabled ? t("Enabled (rate limited)") : t("Disabled")],
+    [t("Client ID Metadata Documents"), settings.cimdEnabled ? t("Enabled") : t("Disabled")],
+    [t("Credential key version"), String(settings.credentialKeyVersion)],
+    [t("Credential master key"), settings.credentialMasterKeyConfigured ? t("Configured as Worker Secret") : t("Missing")],
+    [t("Audit retention"), t("{count} days", { count: Number(settings.logRetentionDays) })],
+    [t("MCP protocol"), String(settings.protocol)],
   ];
 
-  return <div className="grid gap-5 xl:grid-cols-[minmax(0,1.4fr)_minmax(300px,0.8fr)]">
-    <div className="space-y-5">
-      <ErrorNotice message={error} />
-      {message && <div role="status" className="rounded-xl border border-emerald-400/20 bg-emerald-400/[0.06] px-4 py-3 text-sm text-emerald-200">{message}</div>}
-      <section className="card p-5 sm:p-7">
-        <div className="mb-5 flex items-center gap-3"><ShieldCheck className="text-[#45e0a8]" size={20} /><div><h2 className="text-sm font-bold">Gateway settings</h2><p className="text-xs text-slate-500">Changes are validated and stored in D1; no redeploy is needed.</p></div></div>
-        <div className="space-y-5">
-          <div><label className="label" htmlFor="site-name">Site name</label><input id="site-name" className="input" maxLength={80} value={siteName} onChange={(e) => setSiteName(e.target.value)} /></div>
-          <div><label className="label" htmlFor="hosts">Allowed upstream hostnames</label><textarea id="hosts" className="input min-h-28 resize-y font-mono text-xs" value={hosts} onChange={(e) => setHosts(e.target.value)} placeholder="mcp.example.com" /><p className="mt-2 text-[11px] leading-5 text-slate-600">One exact public DNS hostname per line. Wildcards, private hosts, IP literals and non-HTTPS upstreams are rejected. Removing a host blocks future tests and proxy requests immediately.</p></div>
-          <div className="grid gap-4 sm:grid-cols-2"><div><label className="label" htmlFor="language">Default language</label><select id="language" className="input" value={language} onChange={(e) => setLanguage(e.target.value)}><option value="en">English</option><option value="zh-CN">简体中文</option><option value="zh-TW">繁體中文</option></select></div><div><label className="label" htmlFor="theme">Theme</label><select id="theme" className="input" value={theme} onChange={(e) => setTheme(e.target.value)}><option value="system">Follow system</option><option value="light">Light</option><option value="dark">Dark</option></select></div></div>
-          <button className="btn-primary" onClick={() => void saveSettings()} disabled={saving}>{saving ? <Spinner /> : <Save size={15} />}{saving ? "Saving…" : "Save settings"}</button>
-        </div>
-      </section>
-      <section className="card p-5 sm:p-7">
-        <div className="mb-5 flex items-center gap-3"><KeyRound className="text-amber-300" size={20} /><div><h2 className="text-sm font-bold">Administrator password</h2><p className="text-xs text-slate-500">Changing it invalidates all password sessions immediately.</p></div></div>
-        <div className="grid gap-4 sm:grid-cols-3"><div><label className="label" htmlFor="current-password">Current password</label><input id="current-password" className="input" type="password" autoComplete="current-password" value={currentPassword} onChange={(e) => setCurrentPassword(e.target.value)} /></div><div><label className="label" htmlFor="new-password">New password</label><input id="new-password" className="input" type="password" autoComplete="new-password" minLength={12} value={newPassword} onChange={(e) => setNewPassword(e.target.value)} /></div><div><label className="label" htmlFor="confirm-password">Confirm password</label><input id="confirm-password" className="input" type="password" autoComplete="new-password" minLength={12} value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} /></div></div>
-        <button className="btn-secondary mt-5" onClick={() => void savePassword()} disabled={changingPassword || !currentPassword || !newPassword || !confirmPassword}>{changingPassword ? <Spinner /> : <LockKeyhole size={15} />}{changingPassword ? "Updating…" : "Change password"}</button>
-      </section>
-      <section className="card p-5 sm:p-7"><div className="mb-5 flex items-center gap-3"><Globe2 className="text-sky-300" size={20} /><div><h2 className="text-sm font-bold">Runtime security state</h2><p className="text-xs text-slate-500">Deployment-controlled values are intentionally read-only.</p></div></div><dl className="divide-y divide-[#1c2833]">{rows.map(([label, value]) => <div key={label} className="grid gap-1 py-3.5 sm:grid-cols-[210px_minmax(0,1fr)] sm:gap-5"><dt className="text-xs font-medium text-slate-500">{label}</dt><dd className="break-words font-mono text-[11px] leading-5 text-slate-300">{value}</dd></div>)}</dl></section>
-    </div>
-    <div className="space-y-5">
-      <section className="card p-5"><div className="mb-4 flex items-center gap-2"><Database size={17} className="text-violet-300" /><h2 className="text-sm font-bold">Data boundaries</h2></div><ul className="space-y-3 text-xs leading-5 text-slate-500"><li>D1 stores app configuration, encrypted credentials, session bindings, grants and sanitized audit logs.</li><li>OAuth KV stores the provider's client, authorization and token state.</li><li>Secrets and passwords are never returned by the API or written to browser storage.</li><li>Every test and proxy request evaluates the current upstream allowlist.</li></ul></section>
-      <section className="rounded-2xl border border-amber-400/15 bg-amber-400/[0.05] p-5"><div className="flex items-center gap-2 text-sm font-bold text-amber-200"><CircleHelp size={17} /> Before exposing publicly</div><p className="mt-2 text-xs leading-5 text-amber-100/60">Apply both D1 migrations, set a canonical HTTPS origin, configure a one-time setup token or Access, restrict upstream hosts, and test OAuth with MCP Inspector.</p><a href="/health" className="mt-3 inline-flex items-center gap-1 text-xs font-semibold text-amber-200">Check health <ExternalLink size={12} /></a></section>
-      <div className="flex items-center gap-2 px-2 text-[11px] text-slate-600"><LockKeyhole size={13} /> CF MCP Gateway v0.2.0 · no telemetry</div>
-    </div>
+  return <div className="max-w-3xl">
+    <ErrorNotice message={error} />
+    {message && <div role="status" className="status-success mb-6 rounded-lg border px-4 py-3 text-sm">{t(message)}</div>}
+
+    <section className="settings-section border-b border-[var(--ui-border)] pb-8">
+      <div className="mb-6"><h2 className="text-base font-semibold">{t("General")}</h2><p className="mt-1 text-sm text-slate-500">{t("Set the name shown in the admin console and control which upstream hosts can be reached.")}</p></div>
+      <div className="grid gap-5">
+        <div><label className="label" htmlFor="site-name">{t("Site name")}</label><input id="site-name" className="input max-w-xl" maxLength={80} value={siteName} onChange={(e) => setSiteName(e.target.value)} /></div>
+        <div><label className="label" htmlFor="hosts">{t("Allowed upstream hostnames")}</label><textarea id="hosts" className="input min-h-28 max-w-xl resize-y font-mono text-sm" value={hosts} onChange={(e) => setHosts(e.target.value)} placeholder="mcp.example.com" /><p className="mt-2 max-w-2xl text-sm leading-6 text-slate-500">{t("One exact public DNS hostname per line. Wildcards, private hosts, IP literals and non-HTTPS upstreams are rejected. Removing a host blocks future tests and proxy requests immediately.")}</p></div>
+      </div>
+    </section>
+
+    <section className="settings-section border-b border-[var(--ui-border)] py-8">
+      <div className="mb-6"><h2 className="text-base font-semibold">{t("Appearance")}</h2><p className="mt-1 text-sm text-slate-500">{t("Choose the language and color scheme for this console.")}</p></div>
+      <div className="grid gap-5 sm:grid-cols-2">
+        <div><label className="label" htmlFor="language">{t("Default language")}</label><select id="language" className="input max-w-sm" value={language} onChange={(e) => setLanguage(e.target.value)}><option value="en">English</option><option value="zh-CN">简体中文</option><option value="zh-TW">繁體中文</option></select></div>
+        <div><label className="label" htmlFor="theme">{t("Theme")}</label><select id="theme" className="input max-w-sm" value={theme} onChange={(e) => setTheme(e.target.value)}><option value="system">{t("Follow system")}</option><option value="light">{t("Light")}</option><option value="dark">{t("Dark")}</option></select></div>
+      </div>
+      <button className="btn-primary mt-6" onClick={() => void saveSettings()} disabled={saving}>{saving ? <Spinner /> : <Save size={15} />}{saving ? t("Saving…") : t("Save settings")}</button>
+    </section>
+
+    <section className="settings-section border-b border-[var(--ui-border)] py-8">
+      <div className="mb-6 flex items-start gap-3"><LockKeyhole size={18} className="mt-0.5 text-slate-500" /><div><h2 className="text-base font-semibold">{t("Administrator password")}</h2><p className="mt-1 text-sm text-slate-500">{t("Changing it invalidates all password sessions immediately.")}</p></div></div>
+      <div className="grid gap-4 sm:grid-cols-3">
+        <div><label className="label" htmlFor="current-password">{t("Current password")}</label><input id="current-password" className="input" type="password" autoComplete="current-password" value={currentPassword} onChange={(e) => setCurrentPassword(e.target.value)} /></div>
+        <div><label className="label" htmlFor="new-password">{t("New password")}</label><input id="new-password" className="input" type="password" autoComplete="new-password" minLength={12} value={newPassword} onChange={(e) => setNewPassword(e.target.value)} /></div>
+        <div><label className="label" htmlFor="confirm-password">{t("Confirm password")}</label><input id="confirm-password" className="input" type="password" autoComplete="new-password" minLength={12} value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} /></div>
+      </div>
+      <button className="btn-secondary mt-5" onClick={() => void savePassword()} disabled={changingPassword || !currentPassword || !newPassword || !confirmPassword}>{changingPassword ? <Spinner /> : <LockKeyhole size={15} />}{changingPassword ? t("Updating…") : t("Change password")}</button>
+    </section>
+
+    <section className="settings-section border-b border-[var(--ui-border)] py-8">
+      <div className="mb-4"><h2 className="text-base font-semibold">{t("Runtime security state")}</h2><p className="mt-1 text-sm text-slate-500">{t("Deployment-controlled values are intentionally read-only.")}</p></div>
+      <dl>{rows.map(([label, value]) => <div key={label} className="settings-row grid gap-1 py-3 sm:grid-cols-[220px_minmax(0,1fr)] sm:gap-5"><dt className="text-sm text-slate-500">{label}</dt><dd className="break-words font-mono text-sm text-slate-300">{value}</dd></div>)}</dl>
+    </section>
+
+    <section className="py-8">
+      <h2 className="text-base font-semibold">{t("Data boundaries")}</h2>
+      <ul className="mt-4 space-y-2 text-sm leading-6 text-slate-500">
+        <li>{t("D1 stores app configuration, encrypted credentials, session bindings, grants and sanitized audit logs.")}</li>
+        <li>{t("OAuth KV stores the provider's client, authorization and token state.")}</li>
+        <li>{t("Secrets and passwords are never returned by the API or written to browser storage.")}</li>
+        <li>{t("Every test and proxy request evaluates the current upstream allowlist.")}</li>
+      </ul>
+      <div className="status-warning mt-6 rounded-lg border px-4 py-3 text-sm">
+        <p className="font-medium">{t("Before exposing publicly")}</p>
+        <p className="mt-1 leading-6">{t("Apply both D1 migrations, set a canonical HTTPS origin, configure a one-time setup token or Access, restrict upstream hosts, and test OAuth with MCP Inspector.")}</p>
+        <a href="/health" className="mt-2 inline-flex items-center gap-1 font-medium underline underline-offset-2">{t("Check health")} <ExternalLink size={13} /></a>
+      </div>
+      <p className="mt-6 text-xs text-slate-500">CF MCP Gateway v0.2.0 · {t("no telemetry")}</p>
+    </section>
   </div>;
 }

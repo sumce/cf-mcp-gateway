@@ -5,9 +5,28 @@ import { encryptSecret, decryptSecret, loadMasterKeys, hmacHex } from "../../src
 import { hashAdminPassword, verifyAdminPassword } from "../../src/services/password";
 import { getAdminConfig, getEffectiveAllowedUpstreamHosts, getInstallationStatus, normalizeAllowedHostList } from "../../src/services/installation";
 import { prepareUpstreamBody } from "../../src/services/proxy";
+import { enforceSameOrigin } from "../../src/middleware/admin-auth";
 import type { Env } from "../../src/types";
 
 const hosts = "coolify.example.com, mcp.example.com";
+
+describe("admin write origin checks", () => {
+  it("allows same-origin writes through an alternate hostname", () => {
+    const request = new Request("https://worker-alias.example/api/admin/settings", {
+      method: "PATCH",
+      headers: { Origin: "https://worker-alias.example", "Sec-Fetch-Site": "same-origin" },
+    });
+    expect(() => enforceSameOrigin(request, "https://canonical.example")).not.toThrow();
+  });
+
+  it("continues to reject writes from a different origin", () => {
+    const request = new Request("https://worker-alias.example/api/admin/settings", {
+      method: "PATCH",
+      headers: { Origin: "https://attacker.example", "Sec-Fetch-Site": "cross-site" },
+    });
+    expect(() => enforceSameOrigin(request, "https://canonical.example")).toThrow(/Cross-origin write rejected/);
+  });
+});
 
 describe("upstream SSRF policy", () => {
   it("allows only explicitly listed HTTPS hostnames", () => {
