@@ -11,6 +11,7 @@ export interface Env {
   ACCESS_AUD?: string;
   ADMIN_PASSWORD?: string;
   ADMIN_SESSION_SECRET?: string;
+  SETUP_TOKEN?: string;
   CREDENTIAL_MASTER_KEY: string;
   CREDENTIAL_KEY_VERSION?: string;
   CREDENTIAL_MASTER_KEYS?: string;

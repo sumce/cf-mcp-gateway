@@ -9,6 +9,8 @@ import type { Env, RequestContext } from "../types";
 import { HttpError } from "../types";
 import { safeErrorMessage } from "../services/http";
 import { z } from "zod";
+import { getEffectiveAllowedUpstreamHosts } from "../services/installation";
+import { validateUpstreamUrl } from "../middleware/ssrf";
 
 type AppContext = { Bindings: Env; Variables: { requestContext: RequestContext } };
 
@@ -41,7 +43,7 @@ appsRouter.post("/", async (c) => {
   }
   let input;
   try {
-    input = parseCreateApp(body, c.env.ALLOWED_UPSTREAM_HOSTS);
+    input = parseCreateApp(body, await getEffectiveAllowedUpstreamHosts(c.env));
   } catch (error) {
     if (error instanceof z.ZodError) throw formatZodError(error);
     throw error;
@@ -91,7 +93,7 @@ appsRouter.patch("/:id", async (c) => {
   }
   let input;
   try {
-    input = parsePatchApp(body, c.env.ALLOWED_UPSTREAM_HOSTS);
+    input = parsePatchApp(body, await getEffectiveAllowedUpstreamHosts(c.env));
   } catch (error) {
     if (error instanceof z.ZodError) throw formatZodError(error);
     throw error;
@@ -166,6 +168,12 @@ appsRouter.delete("/:id", async (c) => {
 appsRouter.post("/:id/test", async (c) => {
   const app = await getAppById(c.env, c.req.param("id"));
   if (!app) throw new HttpError(404, "app_not_found", "MCP application not found");
+  try {
+    validateUpstreamUrl(app.upstream_url, await getEffectiveAllowedUpstreamHosts(c.env));
+  } catch (error) {
+    if (error instanceof HttpError) throw new HttpError(409, "upstream_policy_blocked", "This upstream is no longer allowed by the current allowlist");
+    throw error;
+  }
   const result = await testMcpConnection(c.env, app);
   await saveTestResult(c.env, app.id, result);
   await recordAudit(c.env, {

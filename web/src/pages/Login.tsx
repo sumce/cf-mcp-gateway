@@ -1,12 +1,17 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { Waypoints, KeyRound, ArrowRight } from "lucide-react";
-import { api } from "../lib/api";
+import { api, type InstallationStatus } from "../lib/api";
 import { ErrorNotice, Spinner } from "../components/ui";
 
 export function Login({ onSuccess }: { onSuccess: () => void }) {
   const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [status, setStatus] = useState<InstallationStatus | null>(null);
+
+  useEffect(() => {
+    void api.status().then((data) => setStatus(data.status)).catch(() => undefined);
+  }, []);
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -31,6 +36,7 @@ export function Login({ onSuccess }: { onSuccess: () => void }) {
           <div className="relative"><KeyRound size={16} className="absolute left-3.5 top-3.5 text-slate-600" /><input id="password" className="input !py-3 !pl-10" type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} required autoFocus placeholder="Enter admin password" /></div>
           <button className="btn-primary mt-5 w-full !py-3" disabled={loading}>{loading ? <Spinner /> : <ArrowRight size={16} />}{loading ? "Signing in…" : "Sign in"}</button>
         </form>
+        {status?.setupRequired && <a href="/admin/setup" className="mt-4 flex items-center justify-center rounded-xl border border-sky-400/20 bg-sky-400/[0.05] px-4 py-3 text-xs font-semibold text-sky-200 hover:bg-sky-400/[0.1]">{status.mode === "legacy" ? "Migrate legacy administrator" : "Start first-run setup"}</a>}
         <p className="mt-5 text-center text-[11px] leading-5 text-slate-600">Cloudflare Access identities are accepted automatically when configured. MCP clients use OAuth, not this admin password.</p>
       </div>
       <p className="mt-6 text-center font-mono text-[10px] uppercase tracking-[0.18em] text-slate-700">Cloudflare Workers · D1 · KV</p>

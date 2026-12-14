@@ -9,7 +9,12 @@
 - Streamable HTTP JSON 与 SSE 透传；上游 session 映射、用户/客户端/应用隔离。
 - 动态增删应用无需重新部署 Worker。
 - 支持 Bearer Token、自定义 Headers、无认证上游。
-- 管理 API 支持 Cloudflare Access JWT 或独立管理员密码会话。
+- 管理 API 支持 Cloudflare Access JWT 或持久化管理员密码会话。
+
+v0.2 adds a first-run control plane: the administrator account, session
+revocation version, site preferences and upstream allowlist are stored in D1.
+The `0002_admin_and_settings.sql` migration is additive and never rebuilds the
+tables from `0001_init.sql`.
 
 > **当前验证状态**：本地 Workers 运行时、真实 D1/KV 模拟和上游 mock 的 25 个自动化测试通过；浏览器实测后台登录、仪表盘、服务器列表和新增表单通过。**尚未连接真实 Cloudflare 账号部署，也尚未实测 Coolify、MCP Inspector、ChatGPT、Claude 或 Codex。** 详见 [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md)。
 
@@ -18,7 +23,7 @@
 1. `mcp:access` 表示允许客户端使用该应用配置的**全部上游权限**，不是只读 scope，也不做工具级 read/write 过滤。Coolify 初次接入应使用最小权限只读 Token。
 2. 首版只代理远程 Streamable HTTP；支持其 JSON 与 SSE 响应，不提供旧式独立 SSE/POST 双端点转换，不支持 stdio。
 3. 上游 URL 必须是 HTTPS、默认 443 端口、非 IP/本地主机，且主机名必须在 `ALLOWED_UPSTREAM_HOSTS` 中。重定向一律拒绝。该 allowlist 是首版防 SSRF 的主要边界；不要填入可被他人控制的共享域名。
-4. 停用、删除、撤销或修改上游 URL/认证/凭据会递增 `auth_epoch`、删除 session 并撤销已索引 grant。每个 MCP 请求和 refresh 都会检查 D1 状态。已经开始的 SSE 流会在取消/空闲或上游断开时结束，不能像 Durable Objects 广播那样瞬时终止所有现存连接。
+4. 停用、删除、撤销或修改上游 URL/认证/凭据会递增 `auth_epoch`、删除 session 并撤销已索引 grant。每个 MCP 请求、连接测试和 refresh 都会检查 D1 状态及当前动态白名单。已经开始的 SSE 流会在取消/空闲或上游断开时结束，不能像 Durable Objects 广播那样瞬时终止所有现存连接。
 5. 单管理员模型。D1 固定窗口限流适用于个人部署；如需严格的全局限流或即时连接取消，应引入 Durable Objects。
 6. ChatGPT 工具级认证兼容层、工具级策略、配置导入导出、多租户和上游 OAuth 自动登录**未实现**。纯透明代理不承诺满足 ChatGPT 所有工具级认证要求。
 
@@ -29,7 +34,7 @@
 ```bash
 pnpm install
 cp .dev.vars.example .dev.vars
-# 编辑 .dev.vars，至少设置 CREDENTIAL_MASTER_KEY 和 ADMIN_SESSION_SECRET。
+# 编辑 .dev.vars，至少设置 CREDENTIAL_MASTER_KEY、ADMIN_SESSION_SECRET 和 SETUP_TOKEN。
 # 本地开发也可设置 ADMIN_PASSWORD。
 pnpm build:web
 
@@ -44,13 +49,17 @@ node "$WR" dev --port 8787
 pnpm exec vite --config vite.web.config.ts
 ```
 
-打开 `http://localhost:8787/admin/`。本地 HTTP 使用名为 `cfmg_admin` 的非 Secure 开发 Cookie；生产 HTTPS 使用 `__Host-cfmg_admin` + `Secure`。
+打开 `http://localhost:8787/admin/`。新实例会显示初始化向导：输入一次性
+`SETUP_TOKEN`、管理员用户名和至少 12 字符的密码。令牌只在请求中使用，
+不会写入 URL、日志、localStorage 或 D1。本地 HTTP 使用名为 `cfmg_admin`
+的非 Secure 开发 Cookie；生产 HTTPS 使用 `__Host-cfmg_admin` + `Secure`。
 
 生成密钥：
 
 ```bash
 openssl rand -base64 32   # CREDENTIAL_MASTER_KEY
 openssl rand -hex 48      # ADMIN_SESSION_SECRET
+openssl rand -hex 32      # SETUP_TOKEN
 ```
 
 本地 `wrangler.jsonc` 仅用于开发/测试，包含占位数据库 ID 和测试密码，**不要用于生产部署**。生产使用 `cloudflare.config.ts` + `cf`。
@@ -95,13 +104,34 @@ export KV_ID="<KV ID>"
 
 `PUBLIC_BASE_URL` 必须是无路径、无 query 的 canonical HTTPS origin。OAuth issuer、resource audience、发现文档和 `WWW-Authenticate` 均由它生成，不信任客户端 Host。
 
-### 4.3 配置 Secrets
+### 4.3 首次初始化与升级
+
+先应用迁移，再部署 Worker：
+
+```bash
+npx cf d1 migrations apply "$D1_ID" --remote
+pnpm build
+npx cf deploy --secrets-file /secure/path/secrets.env
+```
+
+生产环境至少配置一个高熵 `SETUP_TOKEN`（例如 `openssl rand -hex 32`），
+或配置 Cloudflare Access 的管理员身份。首次初始化成功后，令牌入口永久关闭，
+并发请求只有一个能领取 `admin_config` 单例记录。旧版本只有
+`ADMIN_PASSWORD` 时，迁移后的登录页会提供迁移流程；完成后数据库哈希优先，
+旧 Secret 不再是持久化绕过入口。
+
+管理员可在 Settings 中修改密码和精确的上游主机白名单。白名单存储在 D1，
+优先级高于 `ALLOWED_UPSTREAM_HOSTS`；环境变量仅作为尚未完成初始化或尚未写入
+D1 设置的兼容回退。删除主机后，新的连接测试和 MCP 代理请求会立即被阻断。
+
+### 4.4 配置 Secrets
 
 创建一个权限为 `600` 的临时 secrets 文件（不要提交）：
 
 ```dotenv
 CREDENTIAL_MASTER_KEY=<base64 32 bytes>
 ADMIN_SESSION_SECRET=<hex 48 bytes>
+SETUP_TOKEN=<high-entropy one-time token>
 ADMIN_PASSWORD=<long unique password>
 ```
 
@@ -116,7 +146,7 @@ export ACCESS_AUD="<Access application AUD>"
 
 `ADMIN_EMAILS` 是 Access 登录的必填白名单；Access JWT 会验证签名、issuer、audience 和邮箱。配置 Access 后，密码登录仍作为 break-glass 方式存在；如需禁用，不设置 `ADMIN_PASSWORD`。
 
-### 4.4 迁移与部署
+### 4.5 迁移与部署
 
 ```bash
 npx cf d1 migrations apply "$D1_ID" --remote
@@ -138,7 +168,7 @@ SECRETS_FILE=/secure/path/secrets.env scripts/deploy.sh
 - 其他 OAuth/MCP 端点：绕过 Access，但由 OAuth Provider 鉴权；不要关闭 Worker 自身鉴权。
 - 如暂不使用 Access，使用强 `ADMIN_PASSWORD`；管理 API 仍要求同源写请求和限流。
 
-### 4.5 迁移版本与备份
+### 4.6 迁移版本与备份
 
 迁移位于 `migrations/`，由 D1 `d1_migrations` 记录。每次结构变更新增编号文件，不要修改已应用的迁移。部署前：
 

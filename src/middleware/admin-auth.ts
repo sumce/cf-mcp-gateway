@@ -1,5 +1,7 @@
 import { createRemoteJWKSet, jwtVerify } from "jose";
 import { hmacHex, safeEqual } from "../services/crypto";
+import { getAdminConfig } from "../services/installation";
+import { hashAdminPassword, verifyAdminPassword, validateAdminPassword, ADMIN_PASSWORD_MAX_LENGTH } from "../services/password";
 import type { AdminIdentity, Env } from "../types";
 import { HttpError } from "../types";
 
@@ -41,12 +43,18 @@ export function clearSessionCookie(baseUrl = "https://invalid"): string {
   return `${name}=; Path=/; HttpOnly${secure}; SameSite=Strict; Max-Age=0`;
 }
 
-async function createSessionToken(env: Env): Promise<string> {
+async function createSessionToken(env: Env, subject = "admin"): Promise<string> {
   const secret = env.ADMIN_SESSION_SECRET;
   if (!secret || secret.length < 32) {
     throw new HttpError(503, "admin_auth_not_configured", "ADMIN_SESSION_SECRET must contain at least 32 characters");
   }
-  const payload = { sub: "admin", role: "admin", exp: Math.floor(Date.now() / 1000) + SESSION_TTL_SECONDS };
+  const config = await getAdminConfig(env);
+  const payload = {
+    sub: subject,
+    role: "admin",
+    ver: config ? (config.initialized === 1 ? config.session_version : 0) : undefined,
+    exp: Math.floor(Date.now() / 1000) + SESSION_TTL_SECONDS,
+  };
   const body = btoa(JSON.stringify(payload)).replace(/=+$/, "");
   const signature = await hmacHex(secret, body);
   return `${body}.${signature}`;
@@ -60,8 +68,16 @@ async function verifySessionToken(env: Env, token: string): Promise<AdminIdentit
   const expected = await hmacHex(secret, body);
   if (!safeEqual(signature, expected)) return null;
   try {
-    const payload = JSON.parse(atob(body)) as { sub?: string; role?: string; exp?: number };
-    if (payload.role !== "admin" || payload.sub !== "admin" || !payload.exp || payload.exp < Date.now() / 1000) return null;
+    const payload = JSON.parse(atob(body)) as { sub?: string; role?: string; ver?: number; exp?: number };
+    if (payload.role !== "admin" || typeof payload.sub !== "string" || !payload.exp || payload.exp < Date.now() / 1000) return null;
+    const config = await getAdminConfig(env);
+    if (config) {
+      if (config.initialized === 0 && payload.ver === 0 && env.ADMIN_PASSWORD) {
+        return { subject: "password:admin", via: "password" };
+      }
+      if (config.initialized !== 1 || payload.ver !== config.session_version) return null;
+      return { subject: `password:${config.username || payload.sub}`, via: "password" };
+    }
     return { subject: "password:admin", via: "password" };
   } catch {
     return null;
@@ -115,6 +131,10 @@ export async function authenticateAdmin(request: Request, env: Env): Promise<Adm
     const session = await verifySessionToken(env, cookie);
     if (session) return session;
   }
+  const config = await getAdminConfig(env);
+  if (config?.initialized === 0 && !env.ADMIN_PASSWORD && !(env.ACCESS_TEAM_DOMAIN && env.ACCESS_AUD)) {
+    throw new HttpError(503, "admin_setup_required", "Complete administrator setup before signing in");
+  }
   if (!env.ADMIN_PASSWORD && !(env.ACCESS_TEAM_DOMAIN && env.ACCESS_AUD)) {
     throw new HttpError(503, "admin_auth_not_configured", "No administrator authentication is configured");
   }
@@ -122,14 +142,43 @@ export async function authenticateAdmin(request: Request, env: Env): Promise<Adm
 }
 
 export async function loginWithPassword(request: Request, env: Env, password: string): Promise<{ token: string; identity: AdminIdentity }> {
-  if (!env.ADMIN_PASSWORD) throw new HttpError(401, "invalid_login", "Invalid credentials");
-  const encoder = new TextEncoder();
-  const supplied = encoder.encode(password);
-  const expected = encoder.encode(env.ADMIN_PASSWORD);
-  const valid = supplied.length === expected.length && safeEqual(password, env.ADMIN_PASSWORD);
-  if (!valid) throw new HttpError(401, "invalid_login", "Invalid credentials");
-  if (password.length > 1024) throw new HttpError(400, "invalid_login", "Invalid credentials");
+  if (password.length > ADMIN_PASSWORD_MAX_LENGTH) throw new HttpError(401, "invalid_login", "Invalid credentials");
+  const config = await getAdminConfig(env);
+  if (config?.initialized === 1) {
+    const valid = !!config.password_hash && await verifyAdminPassword(password, config.password_hash);
+    if (!valid) throw new HttpError(401, "invalid_login", "Invalid credentials");
+    const subject = config.username || "admin";
+    return { token: await createSessionToken(env, subject), identity: { subject: `password:${subject}`, via: "password" } };
+  }
+  if (!env.ADMIN_PASSWORD || password.length > 1024 || !safeEqual(password, env.ADMIN_PASSWORD)) {
+    throw new HttpError(401, "invalid_login", "Invalid credentials");
+  }
   return { token: await createSessionToken(env), identity: { subject: "password:admin", via: "password" } };
+}
+
+export async function changeAdminPassword(env: Env, currentPassword: string, nextPassword: string): Promise<string> {
+  const config = await getAdminConfig(env);
+  if (!config || config.initialized !== 1 || !config.password_hash || !config.username) {
+    throw new HttpError(409, "admin_setup_required", "Complete administrator setup before changing the password");
+  }
+  if (!(await verifyAdminPassword(currentPassword, config.password_hash))) {
+    throw new HttpError(401, "invalid_current_password", "Current password is incorrect");
+  }
+  try {
+    validateAdminPassword(nextPassword);
+  } catch {
+    throw new HttpError(400, "invalid_password", "New password must be between 12 and 1024 characters");
+  }
+  if (safeEqual(currentPassword, nextPassword)) {
+    throw new HttpError(400, "password_unchanged", "New password must be different from the current password");
+  }
+  const passwordHash = await hashAdminPassword(nextPassword);
+  const result = await env.DB.prepare(
+    `UPDATE admin_config SET password_hash = ?, session_version = session_version + 1,
+      updated_at = CURRENT_TIMESTAMP WHERE id = 1 AND initialized = 1 AND session_version = ?`,
+  ).bind(passwordHash, config.session_version).run();
+  if ((result.meta?.changes ?? 0) !== 1) throw new HttpError(409, "admin_state_changed", "Administrator credentials changed; retry");
+  return config.username;
 }
 
 export function enforceSameOrigin(request: Request, baseUrl: string): void {

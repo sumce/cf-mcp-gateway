@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { Layout } from "./components/Layout";
 import { Login } from "./pages/Login";
+import { Setup } from "./pages/Setup";
 import { Dashboard } from "./pages/Dashboard";
 import { Servers } from "./pages/Servers";
 import { ServerForm } from "./pages/ServerForm";
@@ -32,12 +33,22 @@ export function App() {
 
   useEffect(() => { void check(); }, [check]);
   useEffect(() => {
+    if (!identity) return;
+    void api.settings().then(({ settings }) => {
+      const theme = String(settings.theme || "system");
+      document.documentElement.dataset.theme = theme;
+      document.documentElement.lang = String(settings.language || "en");
+      document.title = String(settings.siteName || "CF MCP Gateway");
+    }).catch(() => undefined);
+  }, [identity]);
+  useEffect(() => {
     const expire = () => { setIdentity(null); setUnauthorized(true); navigate("/login"); };
     window.addEventListener("cfmg:unauthorized", expire);
     return () => window.removeEventListener("cfmg:unauthorized", expire);
   }, [navigate]);
 
   if (checking) return <div className="grid min-h-screen place-items-center"><Spinner size={26} /></div>;
+  if (location.pathname === "/setup") return <Setup onSuccess={() => { setUnauthorized(false); void check().then(() => navigate("/")); }} />;
   if (!identity || location.pathname === "/login") {
     if (identity && location.pathname === "/login") return <Navigate to="/" replace />;
     return <Login onSuccess={() => { setUnauthorized(false); void check().then(() => navigate("/")); }} />;

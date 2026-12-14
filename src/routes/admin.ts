@@ -1,13 +1,111 @@
 import { Hono } from "hono";
 import { z } from "zod";
-import { authenticateAdmin, clearSessionCookie, loginWithPassword, sessionCookie } from "../middleware/admin-auth";
+import { authenticateAdmin, changeAdminPassword, clearSessionCookie, enforceSameOrigin, loginWithPassword, sessionCookie } from "../middleware/admin-auth";
 import { recordAudit } from "../services/db";
-import type { Env, RequestContext } from "../types";
+import { getAdminConfig, getEffectiveAllowedUpstreamHosts, getInstallationStatus, getSystemSetting, normalizeAllowedHostList, setupTokenMatches } from "../services/installation";
+import { safeEqual } from "../services/crypto";
+import { hashAdminPassword, validateAdminPassword } from "../services/password";
+import { formatZodError } from "../services/validation";
+import { canonicalBaseUrl } from "../middleware/ssrf";
+import type { AdminIdentity, Env, RequestContext } from "../types";
 import { HttpError } from "../types";
 
 type AdminContext = { Bindings: Env; Variables: { requestContext: RequestContext } };
 
 export const adminRouter = new Hono<AdminContext>();
+
+adminRouter.get("/status", async (c) => {
+  const status = await getInstallationStatus(c.env);
+  const checks: Array<{ id: string; status: "ok" | "warning" | "error"; message: string }> = [];
+  try {
+    await c.env.DB.prepare("SELECT 1 AS ok").first();
+    checks.push({ id: "database", status: "ok", message: "D1 is reachable" });
+  } catch {
+    checks.push({ id: "database", status: "error", message: "D1 is unavailable" });
+  }
+  try {
+    canonicalBaseUrl(c.env.PUBLIC_BASE_URL);
+    checks.push({ id: "origin", status: "ok", message: "Canonical origin is valid" });
+  } catch {
+    checks.push({ id: "origin", status: "error", message: "Configure a canonical HTTPS origin" });
+  }
+  checks.push({ id: "encryption", status: c.env.CREDENTIAL_MASTER_KEY ? "ok" : "error", message: c.env.CREDENTIAL_MASTER_KEY ? "Credential encryption is configured" : "Configure CREDENTIAL_MASTER_KEY" });
+  checks.push({ id: "session", status: c.env.ADMIN_SESSION_SECRET && c.env.ADMIN_SESSION_SECRET.length >= 32 ? "ok" : status.mode === "ready" && c.env.ACCESS_TEAM_DOMAIN ? "warning" : "error", message: c.env.ADMIN_SESSION_SECRET && c.env.ADMIN_SESSION_SECRET.length >= 32 ? "Admin password sessions are configured" : "Configure ADMIN_SESSION_SECRET or use Access-only administration" });
+  checks.push({ id: "ownership", status: status.initialized || status.setupAvailable ? "ok" : "error", message: status.initialized ? "Administrator is initialized" : status.setupAvailable ? "An ownership check is available" : "Configure SETUP_TOKEN or Cloudflare Access" });
+  return c.json({ status, checks }, 200, { "Cache-Control": "no-store, max-age=0" });
+});
+
+const setupSchema = z.object({
+  setupToken: z.string().max(4096).optional(),
+  currentPassword: z.string().max(1024).optional(),
+  username: z.string().trim().min(1).max(64).regex(/^[a-zA-Z0-9._-]+$/, "Username contains unsupported characters"),
+  password: z.string().min(12).max(1024),
+  confirmPassword: z.string().max(1024),
+  allowedUpstreamHosts: z.union([z.array(z.string()), z.string()]).optional(),
+  siteName: z.string().trim().min(1).max(80).optional(),
+  language: z.enum(["zh-CN", "zh-TW", "en"]).optional(),
+  theme: z.enum(["light", "dark", "system"]).optional(),
+});
+
+adminRouter.post("/setup", async (c) => {
+  enforceSameOrigin(c.req.raw, c.env.PUBLIC_BASE_URL);
+  const config = await getAdminConfig(c.env);
+  if (!config) throw new HttpError(503, "migration_required", "Apply the admin control-plane migration before setup");
+  if (config.initialized === 1) throw new HttpError(409, "already_initialized", "Administrator setup has already been completed");
+  let raw: unknown;
+  try { raw = await c.req.json(); } catch { throw new HttpError(400, "invalid_json", "Valid JSON is required"); }
+  let body: z.infer<typeof setupSchema>;
+  try { body = setupSchema.parse(raw); } catch (error) { if (error instanceof z.ZodError) throw formatZodError(error); throw error; }
+  if (body.password !== body.confirmPassword) throw new HttpError(400, "password_mismatch", "Passwords do not match");
+  try { validateAdminPassword(body.password); } catch { throw new HttpError(400, "invalid_password", "Administrator password must be between 12 and 1024 characters"); }
+
+  let accessIdentity: AdminIdentity | null = null;
+  try {
+    const identity = await authenticateAdmin(c.req.raw, c.env);
+    if (identity.via === "access") accessIdentity = identity;
+  } catch {
+    // Token or legacy-password ownership can be used when Access is not set up.
+  }
+  const legacyVerified = !!body.currentPassword && !!c.env.ADMIN_PASSWORD && body.currentPassword.length <= 1024
+    && body.currentPassword.length === c.env.ADMIN_PASSWORD.length
+    && safeEqual(body.currentPassword, c.env.ADMIN_PASSWORD);
+  if (!accessIdentity && !setupTokenMatches(c.env, body.setupToken) && !legacyVerified) {
+    throw new HttpError(403, "setup_ownership_required", "A valid one-time setup token or existing administrator credential is required");
+  }
+  if (!accessIdentity && (!c.env.ADMIN_SESSION_SECRET || c.env.ADMIN_SESSION_SECRET.length < 32)) {
+    throw new HttpError(503, "admin_auth_not_configured", "ADMIN_SESSION_SECRET must contain at least 32 characters for password login");
+  }
+
+  const allowedHosts = body.allowedUpstreamHosts === undefined
+    ? normalizeAllowedHostList(await getEffectiveAllowedUpstreamHosts(c.env))
+    : normalizeAllowedHostList(body.allowedUpstreamHosts);
+  const passwordHash = await hashAdminPassword(body.password);
+  const settings = [
+    ["allowed_upstream_hosts", JSON.stringify(allowedHosts)] as const,
+    ["site_name", body.siteName || "CF MCP Gateway"] as const,
+    ["language", body.language || "en"] as const,
+    ["theme", body.theme || "system"] as const,
+  ];
+  const result = await c.env.DB.prepare(
+    `UPDATE admin_config SET initialized = 1, username = ?, password_hash = ?, setup_completed_at = CURRENT_TIMESTAMP,
+      updated_at = CURRENT_TIMESTAMP WHERE id = 1 AND initialized = 0`,
+  ).bind(body.username, passwordHash).run();
+  if ((result.meta?.changes ?? 0) !== 1) throw new HttpError(409, "already_initialized", "Administrator setup has already been completed");
+  // Claiming the singleton row above is the concurrency guard.  Persist
+  // optional settings only after that claim so a losing request cannot
+  // overwrite the winner's allowlist or presentation settings.
+  await c.env.DB.batch(settings.map(([key, value]) => c.env.DB.prepare(
+    `INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP`,
+  ).bind(key, value)));
+  const login = accessIdentity
+    ? { token: null, identity: accessIdentity }
+    : await loginWithPassword(c.req.raw, c.env, body.password);
+  await recordAudit(c.env, { actorId: login.identity.subject, action: "admin.setup", status: 201, requestId: c.get("requestContext").requestId });
+  const responseHeaders: Record<string, string> = {};
+  if (login.token) responseHeaders["Set-Cookie"] = sessionCookie(login.token, 8 * 60 * 60, c.env.PUBLIC_BASE_URL);
+  return c.json({ identity: login.identity, status: await getInstallationStatus(c.env) }, 201, responseHeaders);
+});
 
 adminRouter.get("/session", async (c) => {
   const identity = c.get("requestContext").actor;
@@ -16,12 +114,14 @@ adminRouter.get("/session", async (c) => {
 });
 
 adminRouter.post("/login", async (c) => {
-  let body: { password?: unknown };
+  let raw: unknown;
   try {
-    body = await c.req.json();
+    raw = await c.req.json();
   } catch {
     throw new HttpError(400, "invalid_json", "Valid JSON is required");
   }
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new HttpError(400, "invalid_json", "A JSON object is required");
+  const body = raw as { password?: unknown };
   if (typeof body.password !== "string") throw new HttpError(400, "password_required", "Password is required");
   const result = await loginWithPassword(c.req.raw, c.env, body.password);
   await recordAudit(c.env, {
@@ -36,6 +136,21 @@ adminRouter.post("/login", async (c) => {
 });
 
 adminRouter.post("/logout", async (c) => {
+  return c.json({ ok: true }, 200, { "Set-Cookie": clearSessionCookie(c.env.PUBLIC_BASE_URL) });
+});
+
+adminRouter.post("/password", async (c) => {
+  let raw: unknown;
+  try { raw = await c.req.json(); } catch { throw new HttpError(400, "invalid_json", "Valid JSON is required"); }
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new HttpError(400, "invalid_json", "A JSON object is required");
+  const body = raw as { currentPassword?: unknown; password?: unknown; confirmPassword?: unknown };
+  if (typeof body.currentPassword !== "string" || typeof body.password !== "string" || typeof body.confirmPassword !== "string") {
+    throw new HttpError(400, "password_required", "Current, new and confirmation passwords are required");
+  }
+  if (body.password !== body.confirmPassword) throw new HttpError(400, "password_mismatch", "Passwords do not match");
+  const username = await changeAdminPassword(c.env, body.currentPassword, body.password);
+  const identity = c.get("requestContext").actor;
+  await recordAudit(c.env, { actorId: identity?.subject || `password:${username}`, action: "admin.password_change", status: 200, requestId: c.get("requestContext").requestId });
   return c.json({ ok: true }, 200, { "Set-Cookie": clearSessionCookie(c.env.PUBLIC_BASE_URL) });
 });
 
@@ -123,13 +238,20 @@ adminRouter.post("/grants/:id/revoke", async (c) => {
 adminRouter.get("/settings", async (c) => {
   const env = c.env;
   const accessConfigured = !!(env.ACCESS_TEAM_DOMAIN && env.ACCESS_AUD);
+  const allowedUpstreamHosts = (await getEffectiveAllowedUpstreamHosts(env)).split(",").filter(Boolean);
+  const siteName = (await getSystemSetting(env, "site_name")) || "CF MCP Gateway";
+  const language = (await getSystemSetting(env, "language")) || "en";
+  const theme = (await getSystemSetting(env, "theme")) || "system";
   return c.json({
     settings: {
       publicBaseUrl: new URL(env.PUBLIC_BASE_URL).origin,
-      allowedUpstreamHosts: (env.ALLOWED_UPSTREAM_HOSTS || "").split(/[\n,]/).map((v) => v.trim()).filter(Boolean),
+      allowedUpstreamHosts,
+      siteName,
+      language,
+      theme,
       adminEmails: (env.ADMIN_EMAILS || "").split(/[\n,]/).map((v) => v.trim()).filter(Boolean),
       accessConfigured,
-      passwordLoginConfigured: !!env.ADMIN_PASSWORD,
+      passwordLoginConfigured: !!env.ADMIN_PASSWORD || !!(await getAdminConfig(env))?.initialized,
       dcrEnabled: env.ENABLE_DCR !== "false",
       cimdEnabled: env.ENABLE_CIMD !== "false",
       credentialKeyVersion: env.CREDENTIAL_KEY_VERSION || "v1",
@@ -139,6 +261,36 @@ adminRouter.get("/settings", async (c) => {
       scope: "mcp:access",
     },
   });
+});
+
+const settingsSchema = z.object({
+  allowedUpstreamHosts: z.union([z.array(z.string()), z.string()]).optional(),
+  siteName: z.string().trim().min(1).max(80).optional(),
+  language: z.enum(["zh-CN", "zh-TW", "en"]).optional(),
+  theme: z.enum(["light", "dark", "system"]).optional(),
+});
+
+adminRouter.patch("/settings", async (c) => {
+  let raw: unknown;
+  try { raw = await c.req.json(); } catch { throw new HttpError(400, "invalid_json", "Valid JSON is required"); }
+  let body: z.infer<typeof settingsSchema>;
+  try { body = settingsSchema.parse(raw); } catch (error) { if (error instanceof z.ZodError) throw formatZodError(error); throw error; }
+  const updates: Array<[string, string]> = [];
+  if (body.allowedUpstreamHosts !== undefined) updates.push(["allowed_upstream_hosts", JSON.stringify(normalizeAllowedHostList(body.allowedUpstreamHosts))]);
+  if (body.siteName !== undefined) updates.push(["site_name", body.siteName]);
+  if (body.language !== undefined) updates.push(["language", body.language]);
+  if (body.theme !== undefined) updates.push(["theme", body.theme]);
+  if (updates.length === 0) throw new HttpError(400, "no_settings", "No editable settings were supplied");
+  try {
+    await c.env.DB.batch(updates.map(([key, value]) => c.env.DB.prepare(
+      `INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP`,
+    ).bind(key, value)));
+  } catch {
+    throw new HttpError(503, "settings_unavailable", "Apply the admin control-plane migration before editing settings");
+  }
+  await recordAudit(c.env, { actorId: c.get("requestContext").actor?.subject, action: "settings.update", status: 200, requestId: c.get("requestContext").requestId, metadata: { keys: updates.map(([key]) => key).join(",") } });
+  return c.json({ ok: true });
 });
 
 function safeMetadata(raw: unknown): Record<string, unknown> | null {

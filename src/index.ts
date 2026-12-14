@@ -108,9 +108,13 @@ app.post("/api/admin/login", async (c, next) => {
   await enforceRateLimit(c.env, `login:${getClientIp(c.req.raw)}`, 10);
   await next();
 });
+app.post("/api/admin/setup", async (c, next) => {
+  await enforceRateLimit(c.env, `setup:${getClientIp(c.req.raw)}`, 5);
+  await next();
+});
 
 app.use("/api/admin/*", async (c, next) => {
-  if (c.req.path === "/api/admin/login") return next();
+  if (c.req.path === "/api/admin/login" || c.req.path === "/api/admin/status" || c.req.path === "/api/admin/setup") return next();
   const identity = await authenticateAdmin(c.req.raw, c.env);
   c.get("requestContext").actor = identity;
   if (!["GET", "HEAD", "OPTIONS"].includes(c.req.method)) enforceSameOrigin(c.req.raw, issuerUrl(c.env));

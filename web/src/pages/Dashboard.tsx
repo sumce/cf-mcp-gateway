@@ -37,16 +37,13 @@ export function Dashboard() {
 
   return <div>
     <ErrorNotice message={error} />
-    <section className="relative mb-7 overflow-hidden rounded-2xl border border-[#23372f] bg-gradient-to-br from-[#11231d] via-[#0f1920] to-[#101721] p-6 sm:p-8">
-      <div className="absolute -right-16 -top-24 h-64 w-64 rounded-full bg-[#45e0a8]/10 blur-3xl" />
-      <div className="relative max-w-2xl">
-        <div className="mb-3 inline-flex items-center gap-2 text-[11px] font-bold uppercase tracking-[0.18em] text-[#67dcb5]"><Waypoints size={14} /> One edge identity · isolated upstreams</div>
-        <h2 className="text-2xl font-bold tracking-tight sm:text-[30px]">Your MCP tools, behind one secure endpoint.</h2>
-        <p className="mt-3 text-sm leading-6 text-slate-400">Add a remote MCP server and publish its own OAuth-protected URL. Credentials stay encrypted at rest and never reach MCP clients.</p>
-        <div className="mt-6 flex flex-wrap gap-3">
-          <Link to="/servers/new" className="btn-primary"><Plus size={17} /> Add MCP server</Link>
-          <Link to="/servers" className="btn-secondary">Manage servers <ArrowRight size={15} /></Link>
-        </div>
+    <section className="card mb-7 p-6 sm:p-8">
+      <div className="max-w-3xl">
+        <div className="mb-3 inline-flex items-center gap-2 text-[11px] font-bold uppercase tracking-[0.18em] text-[#67dcb5]"><Waypoints size={14} /> {apps.length === 0 ? "First-use checklist" : "Gateway overview"}</div>
+        <h2 className="text-2xl font-bold tracking-tight sm:text-[30px]">{apps.length === 0 ? "Connect your first MCP server." : "Keep your MCP gateway healthy."}</h2>
+        <p className="mt-3 text-sm leading-6 text-slate-400">{apps.length === 0 ? "Complete the short setup path below. Credentials stay encrypted at rest and never reach MCP clients." : "Review real traffic, authorization and connection-test results from one place."}</p>
+        {apps.length === 0 ? <div className="mt-6 grid gap-2 text-sm sm:grid-cols-2"><div className="rounded-xl border border-[#243141] bg-[#0b1118] px-4 py-3 text-slate-300"><span className="mr-2 text-emerald-300">1</span> Add an allowed upstream hostname</div><div className="rounded-xl border border-[#243141] bg-[#0b1118] px-4 py-3 text-slate-300"><span className="mr-2 text-emerald-300">2</span> Add and test the MCP service</div><div className="rounded-xl border border-[#243141] bg-[#0b1118] px-4 py-3 text-slate-300"><span className="mr-2 text-emerald-300">3</span> Copy the public MCP URL</div><div className="rounded-xl border border-[#243141] bg-[#0b1118] px-4 py-3 text-slate-300"><span className="mr-2 text-emerald-300">4</span> Authorize it in your client</div></div> : null}
+        <div className="mt-6 flex flex-wrap gap-3"><Link to="/servers/new" className="btn-primary"><Plus size={17} /> {apps.length === 0 ? "Add MCP server" : "Add another server"}</Link><Link to="/servers" className="btn-secondary">Manage servers <ArrowRight size={15} /></Link></div>
       </div>
     </section>
 

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import {
   LayoutDashboard, ServerCog, ScrollText, ShieldCheck, Settings, LogOut,
@@ -25,12 +25,24 @@ const titles: Record<string, { title: string; subtitle: string }> = {
 
 export function Layout({ identity, onLogout }: { identity: { email?: string; via: string }; onLogout: () => void }) {
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [health, setHealth] = useState<"online" | "degraded" | "unknown">("unknown");
   const location = useLocation();
   const navigate = useNavigate();
   const key = location.pathname.startsWith("/servers/") && location.pathname.endsWith("/edit")
     ? "/servers/new"
     : location.pathname;
   const heading = titles[key] || titles["/servers"]!;
+
+  useEffect(() => {
+    let active = true;
+    const check = () => fetch("/health", { cache: "no-store" }).then(async (response) => {
+      const body = await response.json().catch(() => null) as { status?: string } | null;
+      if (active) setHealth(response.ok && body?.status === "ok" ? "online" : "degraded");
+    }).catch(() => { if (active) setHealth("degraded"); });
+    void check();
+    const timer = window.setInterval(check, 60_000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, []);
 
   const logout = async () => {
     await api.logout().catch(() => undefined);
@@ -100,8 +112,8 @@ export function Layout({ identity, onLogout }: { identity: { email?: string; via
               <h1 className="truncate text-lg font-bold tracking-tight sm:text-xl">{heading.title}</h1>
               <p className="mt-0.5 hidden truncate text-xs text-slate-500 sm:block">{heading.subtitle}</p>
             </div>
-            <div className="ml-auto hidden items-center gap-2 rounded-full border border-[#23352f] bg-[#10251e]/70 px-3 py-1.5 text-[11px] font-semibold text-[#75dfba] md:flex">
-              <span className="h-1.5 w-1.5 rounded-full bg-[#45e0a8] shadow-[0_0_8px_#45e0a8]" /> Edge online
+            <div className={`ml-auto hidden items-center gap-2 rounded-full border px-3 py-1.5 text-[11px] font-semibold md:flex ${health === "online" ? "border-[#23352f] bg-[#10251e]/70 text-[#75dfba]" : health === "degraded" ? "border-amber-400/20 bg-amber-400/[0.06] text-amber-200" : "border-slate-400/20 bg-slate-400/[0.06] text-slate-400"}`}>
+              <span className={`h-1.5 w-1.5 rounded-full ${health === "online" ? "bg-[#45e0a8] shadow-[0_0_8px_#45e0a8]" : health === "degraded" ? "bg-amber-300" : "bg-slate-500"}`} /> {health === "online" ? "Edge online" : health === "degraded" ? "Edge degraded" : "Checking edge"}
             </div>
           </div>
         </header>

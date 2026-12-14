@@ -19,6 +19,8 @@ import { oauthResourceServer } from "../services/oauth";
 import { enforceRateLimit } from "../middleware/rate-limit";
 import type { AuthProps, Env } from "../types";
 import { HttpError } from "../types";
+import { getEffectiveAllowedUpstreamHosts } from "../services/installation";
+import { validateUpstreamUrl } from "../middleware/ssrf";
 
 type McpContext = {
   Bindings: Env;
@@ -58,6 +60,12 @@ async function proxyMcp(
   const app = await getAppBySlug(env, slug, true);
   if (!app) throw new HttpError(404, "app_not_found", "MCP application not found");
   const fresh = await getFreshApp(env, app.id);
+  try {
+    validateUpstreamUrl(fresh.upstream_url, await getEffectiveAllowedUpstreamHosts(env));
+  } catch (error) {
+    if (error instanceof HttpError) throw new HttpError(503, "upstream_policy_blocked", "This upstream is blocked by the current allowlist");
+    throw error;
+  }
   const auth = executionCtx.props;
   if (!auth || auth.appId !== fresh.id || auth.authEpoch !== fresh.auth_epoch || auth.slug !== slug) {
     throw new HttpError(401, "authorization_stale", "Authorization does not match the current application epoch");

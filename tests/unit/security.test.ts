@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import { validateUpstreamUrl, validateCustomHeaders, canonicalBaseUrl } from "../../src/middleware/ssrf";
 import { slugSchema, RESERVED_SLUGS } from "../../src/services/validation";
 import { encryptSecret, decryptSecret, loadMasterKeys, hmacHex } from "../../src/services/crypto";
+import { hashAdminPassword, verifyAdminPassword } from "../../src/services/password";
+import { normalizeAllowedHostList } from "../../src/services/installation";
 
 const hosts = "coolify.example.com, mcp.example.com";
 
@@ -83,5 +85,21 @@ describe("credential encryption", () => {
 
   it("produces stable HMAC signatures", async () => {
     await expect(hmacHex("secret", "value")).resolves.toMatch(/^[a-f0-9]{64}$/);
+  });
+});
+
+describe("administrator setup controls", () => {
+  it("hashes passwords with a random salt and verifies only the correct password", async () => {
+    const one = await hashAdminPassword("a-secure-admin-password");
+    const two = await hashAdminPassword("a-secure-admin-password");
+    expect(one).not.toBe(two);
+    await expect(verifyAdminPassword("a-secure-admin-password", one)).resolves.toBe(true);
+    await expect(verifyAdminPassword("wrong-admin-password", one)).resolves.toBe(false);
+  });
+
+  it("accepts exact public hostnames and rejects wildcard or private entries", () => {
+    expect(normalizeAllowedHostList(["MCP.Example.com", "api.example.com"])).toEqual(["mcp.example.com", "api.example.com"]);
+    expect(() => normalizeAllowedHostList(["*.example.com"])).toThrow();
+    expect(() => normalizeAllowedHostList(["127.0.0.1"])).toThrow();
   });
 });

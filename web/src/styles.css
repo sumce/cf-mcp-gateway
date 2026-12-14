@@ -13,11 +13,14 @@
 }
 
 :root { color-scheme: dark; background: var(--color-ink-950); }
+html[data-theme="light"] { color-scheme: light; background: #f7f9fb; }
 * { box-sizing: border-box; }
 body { margin: 0; min-width: 320px; background: radial-gradient(ellipse at 85% -10%, #15352f55, transparent 42%), var(--color-ink-950); color: #e7eef5; }
+html[data-theme="light"] body { background: #f7f9fb; color: #17202b; }
 button, input, select, textarea { font: inherit; }
 button, a { -webkit-tap-highlight-color: transparent; }
 ::selection { background: #45e0a844; }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { scroll-behavior: auto !important; transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; } }
 .scrollbar-thin::-webkit-scrollbar { width: 6px; height: 6px; }
 .scrollbar-thin::-webkit-scrollbar-thumb { background: #2b3b4d; border-radius: 10px; }
 
@@ -35,3 +38,8 @@ button, a { -webkit-tap-highlight-color: transparent; }
   .table-cell { @apply border-b border-[#1b2631] px-5 py-4 text-sm; }
   .icon-button { @apply inline-flex h-9 w-9 items-center justify-center rounded-lg text-slate-400 transition hover:bg-white/5 hover:text-white; }
 }
+
+html[data-theme="light"] .card { background: #ffffff; border-color: #dce3ea; box-shadow: 0 8px 24px rgb(15 23 42 / 0.06); }
+html[data-theme="light"] .input { background: #ffffff; border-color: #cbd5df; color: #17202b; }
+html[data-theme="light"] .table-head { color: #64748b; border-color: #e2e8f0; }
+html[data-theme="light"] .table-cell { border-color: #e8edf2; }
